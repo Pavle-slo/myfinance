@@ -449,7 +449,28 @@ async function openVoice() {
             status.textContent = 'Prepoznano.';
             setTimeout(proceed, 350);
           },
-          onError: (m) => { err.innerHTML = `<div class="notice err">${esc(m)}</div>`; },
+          onError: (m, code) => {
+            // iOS po napaki ne pokliče vedno onend – ponastavi gumb takoj
+            const s = stop;
+            stop = null;
+            mic.classList.remove('listening');
+            status.textContent = 'Tapni mikrofon in poskusi znova.';
+            try { s?.(); } catch { /* že ustavljeno */ }
+            const canTryHr = (code === 'service-not-allowed' || code === 'language-not-supported') && langSel.value !== 'hr-HR';
+            err.innerHTML = `<div class="notice err">${esc(m)}
+              ${canTryHr ? '<div style="margin-top:10px"><button type="button" class="btn btn-soft btn-block" id="try-hr">Poskusi s hrvaščino</button></div>' : ''}
+              <div style="margin-top:8px"><button type="button" class="btn btn-soft btn-block" id="use-kbd">${icon('keyboard')}Uporabi narekovanje na tipkovnici</button></div></div>`;
+            $('#try-hr', err)?.addEventListener('click', () => {
+              langSel.value = 'hr-HR';
+              store.setMeta('speechLang', 'hr-HR');
+              err.innerHTML = '';
+              mic.click();
+            });
+            $('#use-kbd', err)?.addEventListener('click', () => {
+              err.innerHTML = '<div class="notice info">Na tipkovnici tapni 🎤, povej strošek in nato tapni Nadaljuj.</div>';
+              text.focus();
+            });
+          },
           onEnd: () => {
             stop = null;
             mic.classList.remove('listening');

@@ -28,7 +28,7 @@ export function speechUnsupportedReason() {
 
 const ERRORS = {
   'not-allowed': 'Dostop do mikrofona ali prepoznave govora ni dovoljen. Preveri dovoljenja v Nastavitvah iPhona (Safari → Mikrofon in Prepoznavanje govora).',
-  'service-not-allowed': 'Prepoznavanje govora ni dovoljeno. Na iPhonu vklopi Nastavitve → Splošno → Tipkovnica → Omogoči narekovanje in Siri.',
+  'service-not-allowed': 'iPhone je zavrnil prepoznavo govora. Najpogosteje izbrani jezik ni podprt (slovenščina običajno ni) – poskusi hrvaščino. Preveri tudi, da je Siri vklopljena (Nastavitve → Siri) in da prepoznava govora ni omejena v Času uporabe zaslona.',
   'language-not-supported': 'Izbrani jezik ni podprt za prepoznavanje govora. Poskusi drug jezik (npr. hrvaščino) ali uporabi narekovanje na tipkovnici.',
   'no-speech': 'Nisem zaznal govora. Poskusi znova.',
   'audio-capture': 'Mikrofona ni mogoče uporabiti.',
@@ -59,7 +59,7 @@ export function startListening(lang, { onPartial, onFinal, onError, onEnd }) {
   };
   rec.onerror = (event) => {
     const msg = ERRORS[event.error] ?? `Napaka pri prepoznavi govora (${event.error}).`;
-    if (msg) onError?.(msg);
+    if (msg) onError?.(msg, event.error);
   };
   rec.onend = () => {
     if (finalText.trim()) onFinal?.(finalText.trim());
@@ -68,7 +68,7 @@ export function startListening(lang, { onPartial, onFinal, onError, onEnd }) {
   try {
     rec.start();
   } catch (e) {
-    onError?.(`Prepoznave govora ni bilo mogoče začeti: ${e.message}`);
+    onError?.(`Prepoznave govora ni bilo mogoče začeti: ${e.message}`, 'start-failed');
     onEnd?.();
   }
   return () => {
