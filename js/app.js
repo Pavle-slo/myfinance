@@ -1,0 +1,739 @@
+// MyFinance – uporabniški vmesnik (zasloni, spodnji listi, tokovi vnosa).
+import {
+  formatEUR, formatMonth, formatMonthShort, formatDate, formatDateShort, monthKey, addMonths,
+  toISODate, parseAmountToCents, centsToInput,
+} from './format.js';
+import { CATEGORIES, getCategory, guessCategory } from './categories.js';
+import * as store from './store.js';
+import { requestPersistence } from './db.js';
+import { parseSpokenExpense } from './parser.js';
+import { parseReceiptText } from './receipt.js';
+import { SPEECH_LANGS, isSpeechSupported, speechUnsupportedReason, startListening } from './speech.js';
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const view = $('#view');
+const sheet = $('#sheet');
+const backdrop = $('#sheet-backdrop');
+const tabbar = $('.tabbar');
+
+const CURRENT_MONTH = () => monthKey(new Date());
+const state = { month: CURRENT_MONTH(), route: 'pregled' };
+
+const BAR_SHADES = ['#1E6B43', '#4E9A6C', '#7DBB8F', '#A9D6B4', '#C3E3CB', '#D3EAD8', '#DDEFE1'];
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2600);
+}
+
+// ====================== Usmerjanje ======================
+
+function currentRoute() {
+  const r = location.hash.replace(/^#\/?/, '');
+  return ['pregled', 'stroski', 'nastavitve'].includes(r) ? r : 'pregled';
+}
+
+async function render() {
+  if (!(await store.hasBudget())) {
+    tabbar.hidden = true;
+    renderOnboarding();
+    return;
+  }
+  tabbar.hidden = false;
+  state.route = currentRoute();
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === state.route));
+  if (state.route === 'pregled') await renderOverview();
+  else if (state.route === 'stroski') await renderExpenses();
+  else await renderSettings();
+}
+
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+
+// ====================== Prvi zagon ======================
+
+function renderOnboarding() {
+  view.classList.remove('has-actions');
+  view.innerHTML = `
+    <div class="onboarding">
+      <div class="logo">${icon('logo')}</div>
+      <h1>Dobrodošel v MyFinance</h1>
+      <p>Kolikšen je tvoj mesečni budget? Znesek lahko pozneje kadarkoli spremeniš v nastavitvah.</p>
+      <form id="onb-form" novalidate>
+        <label class="field">
+          <span>Mesečni budget</span>
+          <div class="amount-wrap"><input class="input input-amount num" name="amount" inputmode="decimal" autocomplete="off" placeholder="0,00" required></div>
+        </label>
+        <div id="onb-err"></div>
+        <div class="sheet-foot"><button class="btn btn-primary btn-block" type="submit">Začni</button></div>
+      </form>
+      <p class="small muted" style="margin-top:18px">Podatki se shranjujejo samo lokalno v tej napravi.</p>
+    </div>`;
+  $('#onb-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const cents = parseAmountToCents(e.target.amount.value);
+    if (!cents || cents <= 0) {
+      $('#onb-err').innerHTML = '<div class="notice err">Vpiši znesek, večji od 0 (npr. 1800).</div>';
+      return;
+    }
+    await store.setBudget(cents, CURRENT_MONTH());
+    requestPersistence();
+    location.hash = '#/pregled';
+    render();
+  });
+}
+
+// ====================== Pregled ======================
+
+function monthSwitch() {
+  const isCurrent = state.month >= CURRENT_MONTH();
+  return `
+    <div class="month-switch">
+      <button class="icon-btn" data-action="prev-month" aria-label="Prejšnji mesec">${icon('chev-l')}</button>
+      <span class="label">${esc(formatMonth(state.month))}</span>
+      <button class="icon-btn" data-action="next-month" aria-label="Naslednji mesec" ${isCurrent ? 'disabled' : ''}>${icon('chev-r')}</button>
+    </div>`;
+}
+
+function expenseRow(e) {
+  const cat = getCategory(e.category);
+  const title = e.description && e.merchant && e.description !== e.merchant
+    ? `${e.merchant} · ${e.description}` : (e.description || e.merchant || cat.label);
+  return `
+    <button class="row" data-action="edit-expense" data-id="${esc(e.id)}">
+      <span class="ic">${icon(cat.icon)}</span>
+      <span class="txt">
+        <div class="t1">${esc(title)}</div>
+        <div class="t2">${esc(cat.label)} · ${esc(formatDateShort(e.date))}${e.items?.length ? ` · ${e.items.length} postavk` : ''}</div>
+      </span>
+      <span class="amt num">${formatEUR(e.amountCents)}</span>
+    </button>`;
+}
+
+function categoryBars(byCategory) {
+  const rows = Object.entries(byCategory).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  if (!rows.length) return '<div class="empty">V tem mesecu še ni stroškov.</div>';
+  const max = rows[0][1];
+  return rows.map(([id, cents], i) => `
+    <div class="cat-row">
+      <span class="name">${esc(getCategory(id).label)}</span>
+      <span class="bar"><span style="width:${Math.max(4, (cents / max) * 100)}%;background:${BAR_SHADES[Math.min(i, BAR_SHADES.length - 1)]}"></span></span>
+      <span class="amt num">${formatEUR(cents)}</span>
+    </div>`).join('');
+}
+
+async function renderOverview() {
+  const s = await store.getMonthSummary(state.month);
+  const over = s.remainingCents < 0;
+  const pct = s.budgetCents > 0 ? Math.round(s.ratio * 100) : 0;
+  const recent = s.expenses.slice(0, 5);
+  view.classList.add('has-actions');
+  view.innerHTML = `
+    <header class="header">
+      <div class="logo">${icon('logo')}</div>
+      <div><h1>MyFinance</h1>${monthSwitch()}</div>
+    </header>
+
+    <section class="budget-card" aria-label="Mesečni budget">
+      <div class="kicker">Mesečni budget</div>
+      <div class="big num">${formatEUR(s.budgetCents)}</div>
+      <div class="split">
+        <div><div class="sub">Porabljeno</div><div class="val num">${formatEUR(s.spentCents)}</div></div>
+        <div class="divider"></div>
+        <div><div class="sub">${over ? 'Prekoračeno' : 'Na voljo'}</div><div class="val num ${over ? 'over' : ''}">${formatEUR(Math.abs(s.remainingCents))}</div></div>
+      </div>
+      <div class="progress ${over ? 'over' : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+        <span style="width:${Math.min(100, s.ratio * 100)}%"></span>
+      </div>
+      <div class="ratio"><span>${pct} % porabljeno</span><span>${s.expenses.length} ${plural(s.expenses.length, 'strošek', 'stroška', 'stroški', 'stroškov')}</span></div>
+    </section>
+
+    <section class="card">
+      <h2>Poraba po kategorijah</h2>
+      ${categoryBars(s.byCategory)}
+    </section>
+
+    <h2 class="section-title">Nedavni stroški</h2>
+    ${recent.length
+    ? `<div class="list">${recent.map(expenseRow).join('')}</div>`
+    : '<div class="list"><div class="empty" style="padding:14px 0">Še ni stroškov. Dodaj prvega z gumbom spodaj.</div></div>'}
+    <div style="display:flex;justify-content:space-between;margin-top:6px">
+      <button class="link-btn" data-action="add-manual">+ Dodaj ročno</button>
+      ${s.expenses.length > 5 ? '<a class="link-btn" href="#/stroski" style="text-decoration:none">Vsi stroški →</a>' : ''}
+    </div>
+
+    <div class="actions">
+      <button class="btn btn-primary" data-action="voice">${icon('mic')}Povej strošek</button>
+      <button class="btn btn-outline" data-action="receipt">${icon('camera')}Slikaj račun</button>
+    </div>`;
+}
+
+function plural(n, one, two, few, many) {
+  const m = n % 100;
+  if (m === 1) return one;
+  if (m === 2) return two;
+  if (m === 3 || m === 4) return few;
+  return many;
+}
+
+// ====================== Stroški + primerjava ======================
+
+async function renderExpenses() {
+  const [s, months] = await Promise.all([store.getMonthSummary(state.month), store.getMonthlyTotals()]);
+  view.classList.remove('has-actions');
+
+  // Združi po dnevih
+  const groups = [];
+  for (const e of s.expenses) {
+    const last = groups[groups.length - 1];
+    if (last && last.date === e.date) last.items.push(e);
+    else groups.push({ date: e.date, items: [e] });
+  }
+
+  view.innerHTML = `
+    <header class="header" style="justify-content:space-between">
+      <div><h1>Stroški</h1>${monthSwitch()}</div>
+      <button class="btn btn-soft" data-action="add-manual" style="min-height:44px">${icon('plus')}Dodaj</button>
+    </header>
+
+    <section class="card" style="margin-top:0">
+      <div class="setting-row" style="padding-top:0"><span class="muted">Porabljeno</span><strong class="num">${formatEUR(s.spentCents)}</strong></div>
+      <div class="setting-row"><span class="muted">Budget</span><span class="num">${formatEUR(s.budgetCents)}</span></div>
+      <div class="setting-row" style="padding-bottom:0"><span class="muted">${s.remainingCents < 0 ? 'Prekoračeno' : 'Na voljo'}</span><span class="num" style="${s.remainingCents < 0 ? 'color:var(--red);font-weight:700' : ''}">${formatEUR(Math.abs(s.remainingCents))}</span></div>
+    </section>
+
+    ${groups.length ? groups.map((g) => `
+      <div class="day-head">${esc(formatDateShort(g.date))}${formatDateShort(g.date).includes('.') ? '' : ` · ${esc(formatDate(g.date))}`}</div>
+      <div class="list">${g.items.map(expenseRow).join('')}</div>`).join('')
+    : '<div class="card"><div class="empty">V tem mesecu ni stroškov.</div></div>'}
+
+    <h2 class="section-title">Primerjava mesecev</h2>
+    ${renderComparison(months, s)}`;
+}
+
+function renderComparison(months, current) {
+  const withData = months.filter((m) => m.count > 0);
+  if (withData.length < 2) {
+    return `<div class="card" style="margin-top:0"><div class="empty">Primerjava bo na voljo, ko boš imel stroške v vsaj dveh mesecih.</div></div>`;
+  }
+  // Zadnjih 6 mesecev do izbranega (vključno s praznimi vmes)
+  const list = [];
+  for (let i = 5; i >= 0; i--) {
+    const mk = addMonths(state.month, -i);
+    const found = months.find((m) => m.month === mk);
+    list.push(found || { month: mk, spentCents: 0, budgetCents: 0, count: 0, byCategory: {} });
+  }
+  const firstIdx = list.findIndex((m) => m.count > 0);
+  const shown = list.slice(Math.max(0, firstIdx));
+  const max = Math.max(1, ...shown.map((m) => Math.max(m.spentCents, m.budgetCents)));
+  const rows = shown.map((m) => `
+    <div class="cmp-row">
+      <span class="m">${esc(formatMonthShort(m.month))}</span>
+      <span class="bar">
+        <span style="width:${(m.spentCents / max) * 100}%;background:${m.month === state.month ? 'var(--green-700)' : 'var(--green-400)'}"></span>
+        ${m.budgetCents ? `<i class="budget-mark" style="left:calc(${(m.budgetCents / max) * 100}% - 1px)"></i>` : ''}
+      </span>
+      <span class="v num">${formatEUR(m.spentCents)}</span>
+    </div>`).join('');
+
+  const prevMonth = addMonths(state.month, -1);
+  const prev = months.find((m) => m.month === prevMonth);
+  let deltaHtml = '';
+  if (prev && prev.count > 0) {
+    const d = current.spentCents - prev.spentCents;
+    const pctTxt = prev.spentCents ? ` (${d > 0 ? '+' : d < 0 ? '−' : ''}${Math.abs(Math.round((d / prev.spentCents) * 100))} %)` : '';
+    deltaHtml = `<p class="small" style="margin:12px 0 4px">Glede na ${esc(formatMonth(prevMonth).toLowerCase())}:
+      <span class="delta ${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : d < 0 ? '−' : ''}${formatEUR(Math.abs(d))}${pctTxt}</span></p>`;
+    const cats = CATEGORIES.filter((c) => (current.byCategory[c.id] || 0) || (prev.byCategory[c.id] || 0));
+    deltaHtml += cats.map((c) => {
+      const a = prev.byCategory[c.id] || 0;
+      const b = current.byCategory[c.id] || 0;
+      const dd = b - a;
+      return `<div class="setting-row" style="padding:8px 0"><span>${esc(c.label)}</span>
+        <span class="small num"><span class="muted">${formatEUR(a)} → </span>${formatEUR(b)}
+        <span class="delta ${dd > 0 ? 'up' : 'down'}">${dd === 0 ? '' : `${dd > 0 ? '+' : '−'}${formatEUR(Math.abs(dd))}`}</span></span></div>`;
+    }).join('');
+  }
+  return `<div class="card" style="margin-top:0">${rows}
+    <div class="cmp-legend"><span>▬ poraba</span><span>| budget</span></div>${deltaHtml}</div>`;
+}
+
+// ====================== Nastavitve ======================
+
+async function renderSettings() {
+  const [budget, settings] = await Promise.all([store.getBudgetFor(CURRENT_MONTH()), store.getSettings()]);
+  view.classList.remove('has-actions');
+  view.innerHTML = `
+    <h1 class="page-title">Nastavitve</h1>
+
+    <section class="card">
+      <h2>Mesečni budget</h2>
+      <form id="budget-form" novalidate>
+        <div class="amount-wrap"><input class="input input-amount num" name="amount" inputmode="decimal" value="${esc(centsToInput(budget))}" autocomplete="off"></div>
+        <p class="small muted" style="margin:8px 4px 0">Sprememba velja od ${esc(formatMonth(CURRENT_MONTH()).toLowerCase())} naprej. Pretekli meseci ohranijo svoj budget.</p>
+        <div class="sheet-foot"><button class="btn btn-primary btn-block" type="submit">Shrani budget</button></div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Glasovni vnos</h2>
+      <label class="field" style="margin-top:0"><span>Jezik prepoznave govora</span>
+        <select class="select" id="speech-lang">
+          ${SPEECH_LANGS.map((l) => `<option value="${l.code}" ${l.code === settings.speechLang ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}
+        </select>
+      </label>
+      <div class="notice ${isSpeechSupported() ? 'info' : 'warn'}">${isSpeechSupported()
+    ? 'Prepoznavanje govora je v tem brskalniku na voljo.'
+    : `${esc(speechUnsupportedReason())} Uporabiš lahko narekovanje na tipkovnici iPhona.`}</div>
+    </section>
+
+    <section class="card">
+      <h2>Podatki</h2>
+      <div class="stack">
+        <button class="btn btn-soft btn-block" data-action="export">Izvozi varnostno kopijo (JSON)</button>
+        <button class="btn btn-soft btn-block" data-action="import">Uvozi varnostno kopijo</button>
+        <input type="file" id="import-file" accept="application/json,.json" hidden>
+        <button class="btn btn-danger btn-block" data-action="wipe">${icon('trash')}Izbriši vse podatke</button>
+      </div>
+    </section>
+
+    <section class="card about">
+      <h2>Zasebnost</h2>
+      <p><strong>Shranjevanje:</strong> vsi stroški in budget so shranjeni samo lokalno v tej napravi (IndexedDB). Ni sinhronizacije, ni povezave z banko.</p>
+      <p><strong>Računi (OCR):</strong> besedilo se prebere lokalno v brskalniku (Tesseract.js). Fotografija ne zapusti naprave in se po obdelavi zavrže – shrani se samo potrjen strošek in postavke.</p>
+      <p><strong>Govor:</strong> uporablja vgrajeno prepoznavo govora brskalnika. V Safariju to izvaja Apple in zvok lahko obdela na svojih strežnikih (brezplačno). Aplikacija zvoka ne shranjuje.</p>
+      <p class="small muted">MyFinance 0.1 · prva faza</p>
+    </section>`;
+
+  $('#budget-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const cents = parseAmountToCents(e.target.amount.value);
+    if (!cents || cents <= 0) { toast('Vpiši veljaven znesek.'); return; }
+    await store.setBudget(cents, CURRENT_MONTH());
+    toast('Budget shranjen.');
+  });
+  $('#speech-lang').addEventListener('change', async (e) => {
+    await store.setMeta('speechLang', e.target.value);
+    toast('Jezik shranjen.');
+  });
+  $('#import-file').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const res = await store.importData(JSON.parse(await file.text()));
+      toast(`Uvoženo: ${res.expenses} stroškov.`);
+      render();
+    } catch (err) {
+      toast(err.message || 'Uvoz ni uspel.');
+    }
+  });
+}
+
+async function exportBackup() {
+  const data = await store.exportData();
+  const name = `myfinance-${toISODate(new Date())}.json`;
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+  const file = new File([blob], name, { type: 'application/json' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'MyFinance varnostna kopija' }); return; } catch (e) {
+      if (e.name === 'AbortError') return;
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+// ====================== Spodnji list (sheet) ======================
+
+let sheetCleanup = null;
+
+function openSheet(html, onMount) {
+  if (sheetCleanup) { sheetCleanup(); sheetCleanup = null; }
+  // Vsakič nov element telesa – tako poslušalci prejšnjega lista ne ostanejo pripeti.
+  sheet.innerHTML = `<div class="grabber"></div><div class="sheet-body">${html}</div>`;
+  sheet.hidden = false;
+  backdrop.hidden = false;
+  document.body.style.overflow = 'hidden';
+  sheet.scrollTop = 0;
+  const cleanup = onMount?.(sheet.querySelector('.sheet-body'));
+  if (typeof cleanup === 'function') sheetCleanup = cleanup;
+}
+
+function closeSheet() {
+  if (sheetCleanup) { sheetCleanup(); sheetCleanup = null; }
+  sheet.hidden = true;
+  backdrop.hidden = true;
+  sheet.innerHTML = '';
+  document.body.style.overflow = '';
+}
+
+backdrop.addEventListener('click', closeSheet);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !sheet.hidden) closeSheet(); });
+
+const sheetHead = (title) => `
+  <div class="sheet-head"><h2 id="sheet-title">${esc(title)}</h2>
+  <button class="icon-btn" data-action="close-sheet" aria-label="Zapri">${icon('x')}</button></div>`;
+
+// ====================== Glasovni vnos ======================
+
+async function openVoice() {
+  const { speechLang } = await store.getSettings();
+  const supported = isSpeechSupported();
+  openSheet(`
+    ${sheetHead('Povej strošek')}
+    ${supported ? `
+      <button class="mic-big" id="mic" aria-label="Začni poslušati">${icon('mic')}</button>
+      <div class="mic-status" id="mic-status">Tapni mikrofon in povej strošek.</div>`
+    : `<div class="notice warn">${esc(speechUnsupportedReason())}<br>Tapni polje spodaj in uporabi <strong>mikrofon na tipkovnici</strong> (narekovanje iOS) ali stavek natipkaj.</div>`}
+    <label class="field"><span>Jezik</span>
+      <select class="select" id="voice-lang">
+        ${SPEECH_LANGS.map((l) => `<option value="${l.code}" ${l.code === speechLang ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}
+      </select>
+    </label>
+    <label class="field"><span>${supported ? 'Prepoznano besedilo (lahko ga popraviš)' : 'Besedilo'}</span>
+      <textarea class="textarea" id="voice-text" placeholder="npr. V Mercatorju sem porabil 42 evrov za hrano."></textarea>
+    </label>
+    <div id="voice-err"></div>
+    <p class="examples">Primeri: »Za bencin sem dal 65 evrov.« · »Včeraj sem plačal 18 evrov za kosilo.« · »Jučer sam platio 15 eura za ručak.«</p>
+    <div class="sheet-foot">
+      <button class="btn btn-primary btn-block" id="voice-next">Nadaljuj</button>
+    </div>`, (root) => {
+    const text = $('#voice-text', root);
+    const err = $('#voice-err', root);
+    const langSel = $('#voice-lang', root);
+    let stop = null;
+
+    langSel.addEventListener('change', () => store.setMeta('speechLang', langSel.value));
+
+    const proceed = () => {
+      const value = text.value.trim();
+      if (!value) { err.innerHTML = '<div class="notice warn">Najprej povej ali vpiši strošek.</div>'; return; }
+      const parsed = parseSpokenExpense(value, new Date());
+      openReview({
+        amountCents: parsed.amountCents,
+        description: parsed.description,
+        merchant: parsed.merchant,
+        date: parsed.date,
+        category: parsed.category,
+        items: [],
+        source: 'voice',
+      }, { warnings: parsed.warnings, transcript: value });
+    };
+    $('#voice-next', root).addEventListener('click', proceed);
+
+    const mic = $('#mic', root);
+    if (mic) {
+      const status = $('#mic-status', root);
+      mic.addEventListener('click', () => {
+        if (stop) { stop(); return; }
+        err.innerHTML = '';
+        mic.classList.add('listening');
+        status.textContent = 'Poslušam …';
+        stop = startListening(langSel.value, {
+          onPartial: (t) => { text.value = t; },
+          onFinal: (t) => {
+            text.value = t;
+            status.textContent = 'Prepoznano.';
+            setTimeout(proceed, 350);
+          },
+          onError: (m) => { err.innerHTML = `<div class="notice err">${esc(m)}</div>`; },
+          onEnd: () => {
+            stop = null;
+            mic.classList.remove('listening');
+            if (status.textContent === 'Poslušam …') status.textContent = 'Tapni mikrofon in poskusi znova.';
+          },
+        });
+      });
+    }
+    return () => { if (stop) stop(); };
+  });
+}
+
+// ====================== Račun (OCR) ======================
+
+function openReceiptChoice() {
+  openSheet(`
+    ${sheetHead('Slikaj račun')}
+    <div class="choice-grid">
+      <button class="btn btn-primary btn-block" data-action="pick-camera">${icon('camera')}Fotografiraj račun</button>
+      <button class="btn btn-outline btn-block" data-action="pick-library">${icon('image')}Izberi sliko iz naprave</button>
+    </div>
+    <div class="notice info">Račun se prebere lokalno na tvoji napravi. Fotografija se ne shrani – po prepoznavi se zavrže.</div>
+    <p class="small muted" style="margin:10px 4px 0">Nasvet: račun poravnaj, fotografiraj od blizu pri dobri svetlobi, brez sence.</p>`);
+}
+
+async function handleReceiptFile(file) {
+  if (!file) return;
+  openSheet(`
+    ${sheetHead('Berem račun …')}
+    <div class="ocr-progress"><span id="ocr-bar"></span></div>
+    <div class="mic-status" id="ocr-status">Pripravljam …</div>
+    <p class="small muted" style="text-align:center;margin-top:12px">Prvič lahko traja nekoliko dlje (nalaganje OCR modela, ~5 MB).</p>`);
+  const bar = $('#ocr-bar');
+  const status = $('#ocr-status');
+  try {
+    const { recognizeReceipt } = await import('./ocr.js');
+    const text = await recognizeReceipt(file, (p, label) => {
+      if (bar) bar.style.width = `${Math.round(p * 100)}%`;
+      if (status && label) status.textContent = label;
+    });
+    if (sheet.hidden) return; // uporabnik je zaprl list
+    const r = parseReceiptText(text, new Date());
+    const catText = `${r.merchant} ${r.items.map((i) => i.name).join(' ')}`;
+    const category = guessCategory(catText).id;
+    if (!text.trim()) r.warnings.unshift('Na sliki nisem našel besedila. Poskusi z ostrejšo fotografijo ali vnesi podatke ročno.');
+    openReview({
+      amountCents: r.totalCents,
+      description: r.merchant || 'Račun',
+      merchant: r.merchant,
+      date: r.date,
+      category,
+      items: r.items,
+      source: 'receipt',
+    }, { warnings: r.warnings, rawText: text });
+  } catch (err) {
+    console.error(err);
+    openSheet(`
+      ${sheetHead('Branje ni uspelo')}
+      <div class="notice err">${esc(err.message || 'Napaka pri branju računa.')}</div>
+      <div class="sheet-foot">
+        <button class="btn btn-primary btn-block" data-action="receipt">Poskusi znova</button>
+        <button class="btn btn-soft btn-block" data-action="add-manual">Vnesi ročno</button>
+      </div>`);
+  }
+  // Datoteka se ne hrani nikjer: referenca gre iz obsega, vhodna polja so že izpraznjena.
+}
+
+for (const id of ['file-camera', 'file-library']) {
+  const input = document.getElementById(id);
+  input.addEventListener('change', () => {
+    const file = input.files[0];
+    input.value = ''; // sprosti izbrano datoteko
+    handleReceiptFile(file);
+  });
+}
+
+// ====================== Pregled / urejanje stroška ======================
+
+function itemRowHtml(it = { name: '', priceCents: null }) {
+  return `
+    <div class="item-row">
+      <input class="input" data-k="name" value="${esc(it.name)}" placeholder="Postavka" aria-label="Ime postavke">
+      <input class="input num" data-k="price" value="${esc(centsToInput(it.priceCents))}" inputmode="decimal" placeholder="0,00" aria-label="Cena">
+      <button class="icon-btn" type="button" data-action="remove-item" aria-label="Odstrani postavko">${icon('x')}</button>
+    </div>`;
+}
+
+/**
+ * draft: { id?, amountCents, description, merchant, date, category, items, source }
+ * opts:  { warnings?, transcript?, rawText?, existing? }
+ */
+function openReview(draft, opts = {}) {
+  const isEdit = Boolean(draft.id);
+  const title = isEdit ? 'Uredi strošek' : 'Preveri in potrdi';
+  const showItems = draft.source === 'receipt' || draft.items?.length;
+  const warnings = opts.warnings || [];
+  openSheet(`
+    ${sheetHead(title)}
+    ${opts.transcript ? `<div class="notice info">Prepoznano: »${esc(opts.transcript)}«</div>` : ''}
+    ${warnings.length ? `<div class="notice warn"><ul>${warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+    <form id="review-form" novalidate>
+      <label class="field"><span>Znesek</span>
+        <div class="amount-wrap"><input class="input input-amount num" name="amount" inputmode="decimal" value="${esc(centsToInput(draft.amountCents))}" placeholder="0,00" autocomplete="off"></div>
+      </label>
+      <label class="field"><span>Opis</span>
+        <input class="input" name="description" value="${esc(draft.description)}" placeholder="npr. Hrana, Bencin, Kosilo" autocomplete="off">
+      </label>
+      <div class="grid-2">
+        <label class="field"><span>Trgovina</span>
+          <input class="input" name="merchant" value="${esc(draft.merchant)}" placeholder="neobvezno" autocomplete="off">
+        </label>
+        <label class="field"><span>Datum</span>
+          <input class="input" type="date" name="date" value="${esc(draft.date || toISODate(new Date()))}" max="${toISODate(new Date())}">
+        </label>
+      </div>
+      <div class="field"><span>Kategorija</span>
+        <div class="chips" id="cat-chips">
+          ${CATEGORIES.map((c) => `<button type="button" class="chip" data-cat="${c.id}" aria-pressed="${c.id === draft.category}">${icon(c.icon)}${esc(c.label)}</button>`).join('')}
+        </div>
+      </div>
+      <div class="field" id="items-field" ${showItems ? '' : 'hidden'}>
+        <span>Postavke ${draft.source === 'receipt' ? '(prebrane z računa)' : ''}</span>
+        <div class="items" id="items">${(draft.items || []).map(itemRowHtml).join('')}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
+          <button type="button" class="link-btn" data-action="add-item">+ Dodaj postavko</button>
+          <button type="button" class="link-btn" data-action="use-items-sum" id="items-sum"></button>
+        </div>
+      </div>
+      ${!showItems ? '<button type="button" class="link-btn" data-action="show-items">+ Dodaj postavke</button>' : ''}
+      ${opts.rawText ? `<details class="raw"><summary>Prebrano besedilo z računa (se ne shrani)</summary><pre>${esc(opts.rawText)}</pre></details>` : ''}
+      <div id="review-err"></div>
+      <div class="sheet-foot">
+        <button class="btn btn-primary btn-block" type="submit">${isEdit ? 'Shrani spremembe' : 'Potrdi in shrani'}</button>
+        ${isEdit ? `<button class="btn btn-danger btn-block" type="button" data-action="delete-expense">${icon('trash')}Izbriši strošek</button>` : ''}
+      </div>
+    </form>`, (root) => {
+    const form = $('#review-form', root);
+    let category = draft.category || 'drugo';
+
+    const readItems = () => [...root.querySelectorAll('.item-row')].map((r) => ({
+      name: $('[data-k="name"]', r).value.trim(),
+      priceCents: parseAmountToCents($('[data-k="price"]', r).value),
+    })).filter((it) => it.name);
+
+    const updateSum = () => {
+      const btn = $('#items-sum', root);
+      if (!btn) return;
+      const items = readItems().filter((i) => i.priceCents != null);
+      const sum = items.reduce((s, i) => s + i.priceCents, 0);
+      btn.textContent = items.length ? `Vsota: ${formatEUR(sum)} → uporabi` : '';
+      btn.dataset.sum = String(sum);
+    };
+    updateSum();
+
+    root.addEventListener('input', (e) => { if (e.target.closest('.item-row')) updateSum(); });
+
+    root.addEventListener('click', async (e) => {
+      const chip = e.target.closest('[data-cat]');
+      if (chip) {
+        category = chip.dataset.cat;
+        root.querySelectorAll('[data-cat]').forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
+        return;
+      }
+      const act = e.target.closest('[data-action]')?.dataset.action;
+      if (act === 'add-item') {
+        $('#items', root).insertAdjacentHTML('beforeend', itemRowHtml());
+        $('#items .item-row:last-child input', root).focus();
+      } else if (act === 'remove-item') {
+        e.target.closest('.item-row').remove();
+        updateSum();
+      } else if (act === 'show-items') {
+        $('#items-field', root).hidden = false;
+        e.target.closest('[data-action]').remove();
+        $('#items', root).insertAdjacentHTML('beforeend', itemRowHtml());
+      } else if (act === 'use-items-sum') {
+        const sum = Number(e.target.dataset.sum || 0);
+        if (sum > 0) form.amount.value = centsToInput(sum);
+      } else if (act === 'delete-expense') {
+        if (!confirm('Res želiš izbrisati ta strošek?')) return;
+        await store.deleteExpense(draft.id);
+        closeSheet();
+        toast('Strošek izbrisan.');
+        render();
+      }
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const amountCents = parseAmountToCents(form.amount.value);
+      const errBox = $('#review-err', root);
+      if (!amountCents || amountCents <= 0) {
+        errBox.innerHTML = '<div class="notice err">Vpiši znesek, večji od 0.</div>';
+        form.amount.focus();
+        return;
+      }
+      const data = {
+        amountCents,
+        description: form.description.value.trim(),
+        merchant: form.merchant.value.trim(),
+        date: form.date.value || toISODate(new Date()),
+        category,
+        items: readItems().map((i) => ({ name: i.name, priceCents: i.priceCents ?? 0 })),
+        source: draft.source || 'manual',
+      };
+      try {
+        if (isEdit) await store.updateExpense(draft.id, data);
+        else await store.addExpense(data);
+      } catch (err) {
+        errBox.innerHTML = `<div class="notice err">${esc(err.message)}</div>`;
+        return;
+      }
+      closeSheet();
+      // Pokaži mesec, v katerega je bil strošek shranjen
+      state.month = monthKey(data.date);
+      toast(isEdit ? 'Spremembe shranjene.' : `Shranjeno: ${formatEUR(amountCents)}`);
+      render();
+    });
+  });
+}
+
+async function editExpense(id) {
+  const e = await store.getExpense(id);
+  if (!e) { toast('Strošek ne obstaja več.'); render(); return; }
+  openReview({ ...e });
+}
+
+// ====================== Globalni klik (delegacija) ======================
+
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  // Akcije znotraj obrazca za urejanje obdela openReview
+  if (el.closest('#review-form')) return;
+  const action = el.dataset.action;
+  switch (action) {
+    case 'prev-month': state.month = addMonths(state.month, -1); render(); break;
+    case 'next-month': if (state.month < CURRENT_MONTH()) { state.month = addMonths(state.month, 1); render(); } break;
+    case 'voice': openVoice(); break;
+    case 'receipt': openReceiptChoice(); break;
+    case 'pick-camera': $('#file-camera').click(); break;
+    case 'pick-library': $('#file-library').click(); break;
+    case 'add-manual':
+      openReview({ amountCents: null, description: '', merchant: '', date: defaultDateForMonth(), category: 'drugo', items: [], source: 'manual' });
+      break;
+    case 'edit-expense': editExpense(el.dataset.id); break;
+    case 'close-sheet': closeSheet(); break;
+    case 'export': exportBackup(); break;
+    case 'import': $('#import-file').click(); break;
+    case 'wipe':
+      if (confirm('Izbrisati VSE stroške in budget s te naprave? Tega ni mogoče razveljaviti.')
+        && confirm('Si prepričan? Priporočamo, da najprej izvoziš varnostno kopijo.')) {
+        await store.wipeAll();
+        state.month = CURRENT_MONTH();
+        toast('Vsi podatki so izbrisani.');
+        render();
+      }
+      break;
+    default: break;
+  }
+});
+
+/** Pri ročnem vnosu v preteklem mesecu predlagaj zadnji dan tega meseca. */
+function defaultDateForMonth() {
+  if (state.month === CURRENT_MONTH()) return toISODate(new Date());
+  const [y, m] = state.month.split('-').map(Number);
+  return toISODate(new Date(y, m, 0));
+}
+
+// ====================== Zagon ======================
+
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('sw.js').catch((err) => console.warn('SW ni registriran:', err));
+}
+
+// Ob vrnitvi v aplikacijo na nov mesec skoči na tekoči mesec
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && sheet.hidden) {
+    const cm = CURRENT_MONTH();
+    if (state.month > cm) state.month = cm;
+    render();
+  }
+});
+
+render().catch((err) => {
+  console.error(err);
+  view.innerHTML = `<div class="notice err">Aplikacije ni bilo mogoče zagnati: ${esc(err.message)}<br>Če uporabljaš zasebno brskanje, ga izklopi (IndexedDB je lahko onemogočen).</div>`;
+});

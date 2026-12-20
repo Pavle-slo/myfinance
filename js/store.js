@@ -1,0 +1,233 @@
+// Poslovna plast nad IndexedDB: stroški, budget, nastavitve, izvoz/uvoz.
+// UI uporablja samo te funkcije – tako lahko pozneje dodamo sinhronizacijo
+// (npr. js/sync.js, ki bere zapise z updatedAt > zadnja sinhronizacija).
+import { idb } from './db.js';
+import { monthKey } from './format.js';
+import { DEFAULT_CATEGORY, getCategory } from './categories.js';
+
+const nowISO = () => new Date().toISOString();
+const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
+  : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (crypto.getRandomValues(new Uint8Array(1))[0] & 15);
+    return (c === 'x' ? r : (r & 3) | 8).toString(16);
+  }));
+
+// ---------- Meta / nastavitve ----------
+
+export async function getMeta(key, fallback = null) {
+  const row = await idb.get('meta', key);
+  return row ? row.value : fallback;
+}
+
+export async function setMeta(key, value) {
+  await idb.put('meta', { key, value, updatedAt: nowISO() });
+}
+
+export async function getDeviceId() {
+  let id = await getMeta('deviceId');
+  if (!id) {
+    id = uuid();
+    await setMeta('deviceId', id);
+  }
+  return id;
+}
+
+export const getSettings = async () => ({
+  speechLang: await getMeta('speechLang', 'sl-SI'),
+});
+
+// ---------- Budget ----------
+// Budget se hrani kot zgodovina sprememb: { fromMonth, amountCents }.
+// Budget za mesec M = zadnja sprememba s fromMonth <= M.
+// Tako sprememba budgeta ne spremeni preteklih mesecev.
+
+export async function hasBudget() {
+  const all = (await idb.getAll('budgets')).filter((b) => !b.deleted);
+  return all.length > 0;
+}
+
+export async function getBudgetFor(month) {
+  const all = (await idb.getAll('budgets'))
+    .filter((b) => !b.deleted)
+    .sort((a, b) => (a.fromMonth === b.fromMonth
+      ? a.updatedAt.localeCompare(b.updatedAt)
+      : a.fromMonth.localeCompare(b.fromMonth)));
+  let current = null;
+  for (const b of all) if (b.fromMonth <= month) current = b;
+  // Za mesece pred prvim vnosom uporabimo prvi budget
+  if (!current && all.length) current = all[0];
+  return current ? current.amountCents : 0;
+}
+
+/** Nastavi budget od danega meseca naprej. Obstoječi vnos za isti mesec se prepiše. */
+export async function setBudget(amountCents, fromMonth = monthKey(new Date())) {
+  const deviceId = await getDeviceId();
+  const all = await idb.getAll('budgets');
+  const existing = all.find((b) => b.fromMonth === fromMonth && !b.deleted);
+  const ts = nowISO();
+  const rec = existing
+    ? { ...existing, amountCents, updatedAt: ts, deviceId }
+    : { id: uuid(), fromMonth, amountCents, createdAt: ts, updatedAt: ts, deleted: false, deviceId };
+  await idb.put('budgets', rec);
+  return rec;
+}
+
+// ---------- Stroški ----------
+
+/**
+ * Oblika stroška:
+ * {
+ *   id, amountCents, description, merchant, category, date: "YYYY-MM-DD", month: "YYYY-MM",
+ *   source: "voice" | "receipt" | "manual",
+ *   items: [{ name, priceCents }],   // prepoznane postavke z računa (brez fotografije!)
+ *   note,
+ *   createdAt, updatedAt, deleted, deviceId
+ * }
+ */
+function sanitizeExpense(input) {
+  const amountCents = Math.round(Number(input.amountCents));
+  if (!Number.isFinite(amountCents) || amountCents <= 0) throw new Error('Znesek mora biti večji od 0.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date || '')) throw new Error('Neveljaven datum.');
+  return {
+    amountCents,
+    description: String(input.description || '').trim().slice(0, 120),
+    merchant: String(input.merchant || '').trim().slice(0, 80),
+    category: getCategory(input.category || DEFAULT_CATEGORY).id,
+    date: input.date,
+    month: monthKey(input.date),
+    source: ['voice', 'receipt', 'manual'].includes(input.source) ? input.source : 'manual',
+    items: Array.isArray(input.items)
+      ? input.items
+        .filter((it) => it && String(it.name || '').trim())
+        .map((it) => ({ name: String(it.name).trim().slice(0, 80), priceCents: Math.round(Number(it.priceCents) || 0) }))
+      : [],
+    note: String(input.note || '').trim().slice(0, 500),
+  };
+}
+
+export async function addExpense(input) {
+  const ts = nowISO();
+  const rec = {
+    id: uuid(),
+    ...sanitizeExpense(input),
+    createdAt: ts,
+    updatedAt: ts,
+    deleted: false,
+    deviceId: await getDeviceId(),
+  };
+  await idb.put('expenses', rec);
+  return rec;
+}
+
+export async function updateExpense(id, changes) {
+  const existing = await idb.get('expenses', id);
+  if (!existing) throw new Error('Strošek ne obstaja.');
+  const rec = {
+    ...existing,
+    ...sanitizeExpense({ ...existing, ...changes }),
+    updatedAt: nowISO(),
+    deviceId: await getDeviceId(),
+  };
+  await idb.put('expenses', rec);
+  return rec;
+}
+
+/** "Mehko" brisanje – zapis ostane kot tombstone, da ga bo sinhronizacija lahko prenesla. */
+export async function deleteExpense(id) {
+  const existing = await idb.get('expenses', id);
+  if (!existing) return;
+  await idb.put('expenses', { ...existing, deleted: true, updatedAt: nowISO(), deviceId: await getDeviceId() });
+}
+
+export async function getExpense(id) {
+  const e = await idb.get('expenses', id);
+  return e && !e.deleted ? e : null;
+}
+
+const byDateDesc = (a, b) => (b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+
+export async function listExpenses(month) {
+  const rows = month ? await idb.getAllByIndex('expenses', 'month', month) : await idb.getAll('expenses');
+  return rows.filter((e) => !e.deleted).sort(byDateDesc);
+}
+
+/** Povzetek meseca za glavni zaslon. */
+export async function getMonthSummary(month) {
+  const [expenses, budgetCents] = await Promise.all([listExpenses(month), getBudgetFor(month)]);
+  const spentCents = expenses.reduce((s, e) => s + e.amountCents, 0);
+  const byCategory = {};
+  for (const e of expenses) byCategory[e.category] = (byCategory[e.category] || 0) + e.amountCents;
+  return {
+    month,
+    budgetCents,
+    spentCents,
+    remainingCents: budgetCents - spentCents,
+    ratio: budgetCents > 0 ? spentCents / budgetCents : 0,
+    byCategory,
+    expenses,
+  };
+}
+
+/** Povzetki za vse mesece s stroški (za primerjavo med meseci), od najnovejšega. */
+export async function getMonthlyTotals() {
+  const all = await listExpenses();
+  const map = new Map();
+  for (const e of all) {
+    const m = map.get(e.month) || { month: e.month, spentCents: 0, count: 0, byCategory: {} };
+    m.spentCents += e.amountCents;
+    m.count += 1;
+    m.byCategory[e.category] = (m.byCategory[e.category] || 0) + e.amountCents;
+    map.set(e.month, m);
+  }
+  const months = [...map.values()].sort((a, b) => b.month.localeCompare(a.month));
+  for (const m of months) m.budgetCents = await getBudgetFor(m.month);
+  return months;
+}
+
+// ---------- Izvoz / uvoz (varnostna kopija) ----------
+
+export async function exportData() {
+  return {
+    app: 'MyFinance',
+    format: 1,
+    exportedAt: nowISO(),
+    expenses: await idb.getAll('expenses'),
+    budgets: await idb.getAll('budgets'),
+    settings: { speechLang: await getMeta('speechLang', 'sl-SI') },
+  };
+}
+
+/** Uvozi varnostno kopijo; pri enakem id obdrži novejši zapis (updatedAt). */
+export async function importData(data) {
+  if (!data || data.app !== 'MyFinance' || !Array.isArray(data.expenses)) {
+    throw new Error('Datoteka ni veljavna varnostna kopija MyFinance.');
+  }
+  const merge = async (store, incoming) => {
+    const existing = new Map((await idb.getAll(store)).map((r) => [r.id, r]));
+    const toWrite = incoming.filter((r) => r && r.id && (!existing.has(r.id) || existing.get(r.id).updatedAt < r.updatedAt));
+    await idb.putMany(store, toWrite);
+    return toWrite.length;
+  };
+  // Uvožene stroške preverimo enako kot nove vnose; neveljavne preskočimo.
+  const validExpenses = [];
+  for (const r of data.expenses) {
+    try {
+      if (!r?.id || !r.updatedAt) continue;
+      validExpenses.push({
+        id: String(r.id), createdAt: r.createdAt || r.updatedAt, updatedAt: String(r.updatedAt),
+        deleted: Boolean(r.deleted), deviceId: r.deviceId || null, ...sanitizeExpense(r),
+      });
+    } catch { /* neveljaven zapis */ }
+  }
+  const validBudgets = (data.budgets || []).filter((b) => b?.id && /^\d{4}-\d{2}$/.test(b.fromMonth)
+    && Number.isFinite(b.amountCents) && b.updatedAt);
+  const e = await merge('expenses', validExpenses);
+  const b = await merge('budgets', validBudgets);
+  return { expenses: e, budgets: b };
+}
+
+export async function wipeAll() {
+  await idb.clear('expenses');
+  await idb.clear('budgets');
+  await idb.clear('meta');
+}
