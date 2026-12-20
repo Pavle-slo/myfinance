@@ -2,11 +2,15 @@
 // - Lupina aplikacije se predpomni ob namestitvi.
 // - OCR in govorne knjižnice (vendor/) ter govorni model (models/, ~105 MB) se predpomnijo ob prvi uporabi.
 // Ob spremembi datotek povečaj VERSION.
-const VERSION = 'v5';
+const VERSION = 'v6';
 const SHELL_CACHE = `myfinance-shell-${VERSION}`;
 const VENDOR_CACHE = 'myfinance-vendor-v2'; // tesseract 7 + transformers 4
-// Mora se ujemati z MODEL_CACHE v js/local-speech.js
-const MODEL_CACHE = 'myfinance-models-whisper-base-sl-v1';
+// Govorni modeli: vsak v svojem predpomnilniku "myfinance-models-<mapa>-v1"
+// (mora se ujemati z modelCacheName v js/local-speech.js).
+const modelCacheFor = (pathname) => {
+  const m = pathname.match(/\/models\/([^/]+)\//);
+  return m ? `myfinance-models-${m[1]}-v1` : null;
+};
 
 const SHELL = [
   './',
@@ -40,7 +44,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k !== SHELL_CACHE && k !== VENDOR_CACHE && k !== MODEL_CACHE).map((k) => caches.delete(k)));
+    await Promise.all(keys.filter((k) => k !== SHELL_CACHE && k !== VENDOR_CACHE && !k.startsWith('myfinance-models-')).map((k) => caches.delete(k)));
     await self.clients.claim();
   })());
 });
@@ -52,10 +56,10 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   // OCR/govorne knjižnice in govorni model: cache-first, ob prvi uporabi shrani
-  const isModel = url.pathname.includes('/models/');
-  if (url.pathname.includes('/vendor/') || isModel) {
+  const modelCache = modelCacheFor(url.pathname);
+  if (url.pathname.includes('/vendor/') || modelCache) {
     event.respondWith((async () => {
-      const cache = await caches.open(isModel ? MODEL_CACHE : VENDOR_CACHE);
+      const cache = await caches.open(modelCache || VENDOR_CACHE);
       const hit = await cache.match(req.url);
       if (hit) return hit;
       const res = await fetch(req);

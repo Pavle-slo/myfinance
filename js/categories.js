@@ -68,7 +68,8 @@ function escapeRegExp(s) {
 
 const matchers = CATEGORIES.map((c) => ({
   id: c.id,
-  patterns: c.keywords.map((k) => new RegExp(`(^|[^a-z0-9])${escapeRegExp(k)}`)),
+  // Dovoli zlepljen predlog: "zakavo", "zabencin", "vlekarni" (prepoznava govora jih včasih zlepi)
+  patterns: c.keywords.map((k) => new RegExp(`(^|[^a-z0-9])(?:za|z|v|u)?${escapeRegExp(k)}`)),
 }));
 
 /**
@@ -88,4 +89,101 @@ export function guessCategory(text) {
     }
   }
   return best ? { id: best, confident: true } : { id: DEFAULT_CATEGORY, confident: false };
+}
+
+// ---------------- Kratek opis stroška ----------------
+// Slovar pogostih stroškov: iz stavka naredi kratek opis ("Bencin", "Kava", "Restavracija").
+// "full" je cela beseda za približno ujemanje (napake prepoznave govora, npr. "benfin").
+export const VOCAB = [
+  { label: 'Bencin', cat: 'prevoz', stems: ['bencin', 'benzin', 'gasoline'], words: ['gas', 'petrol'], full: 'bencin' },
+  { label: 'Dizel', cat: 'prevoz', stems: ['dizel', 'diesel'], full: 'dizel' },
+  { label: 'Gorivo', cat: 'prevoz', stems: ['goriv', 'fuel'], full: 'gorivo' },
+  { label: 'Parkiranje', cat: 'prevoz', stems: ['parkir', 'parking'], full: 'parkiranje' },
+  { label: 'Avtobus', cat: 'prevoz', stems: ['avtobus', 'autobus'], words: ['bus'], full: 'avtobus' },
+  { label: 'Vlak', cat: 'prevoz', stems: ['vlak'], words: ['train'] },
+  { label: 'Taksi', cat: 'prevoz', stems: ['taksi', 'taxi'] },
+  { label: 'Vinjeta', cat: 'prevoz', stems: ['vinjet', 'vignette'], full: 'vinjeta' },
+  { label: 'Cestnina', cat: 'prevoz', stems: ['cestnin'], words: ['toll', 'tolls'], full: 'cestnina' },
+  { label: 'Servis avta', cat: 'prevoz', stems: ['servis', 'car service', 'mechanic'] },
+  { label: 'Restavracija', cat: 'hrana', stems: ['restavr', 'restaur', 'gostiln', 'restoran'], full: 'restavracija' },
+  { label: 'Kava', cat: 'hrana', stems: ['kav', 'kafe', 'kafic', 'coffee', 'cappuccino', 'espresso', 'latte'] },
+  { label: 'Kosilo', cat: 'hrana', stems: ['kosil', 'rucak', 'rucka', 'lunch'], full: 'kosilo' },
+  { label: 'Večerja', cat: 'hrana', stems: ['vecerj', 'vecera', 'dinner', 'supper'], full: 'vecerja' },
+  { label: 'Zajtrk', cat: 'hrana', stems: ['zajtrk', 'dorucak', 'breakfast'], full: 'zajtrk' },
+  { label: 'Malica', cat: 'hrana', stems: ['malic'], full: 'malica' },
+  { label: 'Pica', cat: 'hrana', stems: ['pica', 'pico', 'pizz'] },
+  { label: 'Burek', cat: 'hrana', stems: ['burek'] },
+  { label: 'Pekarna', cat: 'hrana', stems: ['pekarn', 'kruh', 'bakery', 'bread'], full: 'pekarna' },
+  { label: 'Hrana', cat: 'hrana', stems: ['hran', 'namirnic', 'trgovin', 'nakup', 'food', 'grocer', 'supermarket', 'shopping', 'snack'], weak: true },
+  { label: 'Gorivo', cat: 'prevoz', stems: ['tankal', 'natankal', 'natocil', 'tocil', 'filled up', 'refuel'], words: ['tank'], full: 'tankal', weak: true },
+  { label: 'Pijača', cat: 'prosti_cas', stems: ['pijac', 'pice', 'pivo', 'piva', 'vino', 'drink', 'beer', 'cocktail'], words: ['wine'], full: 'pijaca' },
+  { label: 'Kino', cat: 'prosti_cas', stems: ['kino', 'cinema', 'movie'] },
+  { label: 'Koncert', cat: 'prosti_cas', stems: ['koncert', 'concert'], full: 'koncert' },
+  { label: 'Fitnes', cat: 'prosti_cas', stems: ['fitnes', 'fitness', 'teretan'], words: ['gym'], full: 'fitnes' },
+  { label: 'Izlet', cat: 'prosti_cas', stems: ['izlet'], words: ['trip'] },
+  { label: 'Elektrika', cat: 'dom', stems: ['elektrik', 'struj', 'electric'], full: 'elektrika' },
+  { label: 'Najemnina', cat: 'dom', stems: ['najem', 'stanarin', 'kirij'], words: ['rent'], full: 'najemnina' },
+  { label: 'Voda', cat: 'dom', stems: ['vodo', 'voda', 'vodu'], words: ['water'] },
+  { label: 'Ogrevanje', cat: 'dom', stems: ['ogrevan', 'grijanj', 'plin', 'heating'], full: 'ogrevanje' },
+  { label: 'Lekarna', cat: 'zdravje', stems: ['lekarn', 'apotek', 'ljekarn', 'pharmac'], full: 'lekarna' },
+  { label: 'Zdravila', cat: 'zdravje', stems: ['zdravil', 'lijek', 'medicine', 'medication'], words: ['pills'], full: 'zdravila' },
+  { label: 'Zdravnik', cat: 'zdravje', stems: ['zdravnik', 'doktor', 'zobozdrav', 'doctor', 'dentist'], full: 'zdravnik' },
+  { label: 'Naročnina', cat: 'narocnine', stems: ['narocnin', 'pretplat', 'subscription'], full: 'narocnina' },
+  { label: 'Telefon', cat: 'narocnine', stems: ['telefon', 'mobitel', 'phone bill'], words: ['phone'], full: 'telefon' },
+  { label: 'Internet', cat: 'narocnine', stems: ['internet'], full: 'internet' },
+  { label: 'Frizer', cat: 'drugo', stems: ['frizer', 'haircut', 'hairdresser', 'barber'], full: 'frizer' },
+  { label: 'Oblačila', cat: 'drugo', stems: ['oblacil', 'obleko', 'cevlj', 'majic', 'hlace', 'clothes', 'shirt', 'shoes', 'jacket', 'jeans'], full: 'oblacila' },
+];
+
+const vocabPatterns = VOCAB.map((v) => ({
+  ...v,
+  re: new RegExp(`(^|[^a-z0-9])(?:za|z|v|u)?(${v.stems.map(escapeRegExp).join('|')})`),
+  // kratke angleške besede samo kot cele besede ("gas", "bus", "rent")
+  wordRe: v.words ? new RegExp(`(^|[^a-z0-9])(${v.words.map(escapeRegExp).join('|')})(?![a-z])`) : null,
+}));
+
+function levenshtein(a, b) {
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+/**
+ * Najde, kaj je bil strošek (prvo ujemanje v stavku). Vrne { label, cat } ali null.
+ * Najprej natančno (koren besede), nato približno (1 napaka pri besedah z 5+ črkami).
+ */
+export function describeExpense(text) {
+  const n = normalize(text);
+  const exact = (weak) => {
+    let best = null;
+    for (const v of vocabPatterns) {
+      if (Boolean(v.weak) !== weak) continue;
+      for (const re of [v.re, v.wordRe]) {
+        const m = re?.exec(n);
+        if (m && (!best || m.index < best.index)) best = { index: m.index, label: v.label, cat: v.cat };
+      }
+    }
+    return best ? { label: best.label, cat: best.cat } : null;
+  };
+  const fuzzy = () => {
+    const words = n.split(/[^a-z]+/).filter((w) => w.length >= 5);
+    for (const w of words) {
+      for (const v of VOCAB) {
+        if (!v.full || v.weak) continue;
+        // primerjaj z začetkom besede iste dolžine (sklon: "restavraciji" ~ "restavracija")
+        const target = v.full;
+        const cand = w.slice(0, target.length);
+        const maxErr = target.length >= 8 ? 2 : 1;
+        if (Math.abs(w.length - target.length) <= 3 && levenshtein(cand, target) <= maxErr) return { label: v.label, cat: v.cat };
+      }
+    }
+    return null;
+  };
+  // 1) konkretna beseda (bencin, kava), 2) ista z napako (benfin), 3) splošna (hrana, tankal)
+  return exact(false) || fuzzy() || exact(true);
 }

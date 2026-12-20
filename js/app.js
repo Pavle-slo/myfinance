@@ -11,7 +11,7 @@ import { parseReceiptText } from './receipt.js';
 import { SPEECH_LANGS, isSpeechSupported, speechUnsupportedReason, startListening } from './speech.js';
 import { startRecording, isRecordingSupported } from './recorder.js';
 import {
-  isLocalSpeechSupported, isModelDownloaded, loadModel, transcribe, deleteModel, MODEL_SIZE_MB,
+  isLocalSpeechSupported, isModelDownloaded, loadModel, transcribe, deleteModel, SPEECH_MODELS, DEFAULT_SPEECH_MODEL,
 } from './local-speech.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -296,8 +296,13 @@ async function renderSettings() {
         </select>
       </label>
       <div id="engine-local" ${settings.speechEngine === 'local' ? '' : 'hidden'}>
+        <label class="field"><span>Jezik in govorni model</span>
+          <select class="select" id="speech-model">
+            ${Object.entries(SPEECH_MODELS).map(([k, m]) => `<option value="${k}" ${k === settings.speechModel ? 'selected' : ''}>${esc(m.label)} – ~${m.sizeMB} MB</option>`).join('')}
+          </select>
+        </label>
         <div class="notice info" id="model-state">Preverjam govorni model …</div>
-        <div class="stack" style="margin-top:10px"><button class="btn btn-soft btn-block" id="model-delete" hidden>${icon('trash')}Izbriši govorni model (sprosti ~${MODEL_SIZE_MB} MB)</button></div>
+        <div class="stack" style="margin-top:10px"><button class="btn btn-soft btn-block" id="model-delete" hidden>${icon('trash')}Izbriši ta model z naprave</button></div>
       </div>
       <div id="engine-browser" ${settings.speechEngine === 'browser' ? '' : 'hidden'}>
         <label class="field"><span>Jezik prepoznave govora</span>
@@ -345,10 +350,11 @@ async function renderSettings() {
       box.textContent = 'Ta brskalnik ne podpira lokalnega modela (potreben je HTTPS, mikrofon in WebAssembly).';
       return;
     }
-    const has = await isModelDownloaded();
+    const key = $('#speech-model').value;
+    const has = await isModelDownloaded(key);
     box.textContent = has
-      ? `Govorni model je shranjen na napravi (~${MODEL_SIZE_MB} MB). Prepoznava poteka brez interneta, zvok ne zapusti telefona.`
-      : `Model še ni prenesen. Prenese se ob prvi uporabi gumba »Povej strošek« (~${MODEL_SIZE_MB} MB).`;
+      ? `Model je shranjen na napravi (~${SPEECH_MODELS[key].sizeMB} MB). Prepoznava poteka brez interneta, zvok ne zapusti telefona.`
+      : `Model še ni prenesen. Prenese se ob prvi uporabi gumba »Povej strošek« (~${SPEECH_MODELS[key].sizeMB} MB).`;
     $('#model-delete').hidden = !has;
   };
   refreshModelState();
@@ -358,9 +364,14 @@ async function renderSettings() {
     $('#engine-browser').hidden = e.target.value !== 'browser';
     toast('Način prepoznave shranjen.');
   });
+  $('#speech-model').addEventListener('change', async (e) => {
+    await store.setMeta('speechModel', e.target.value);
+    toast('Govorni model izbran.');
+    refreshModelState();
+  });
   $('#model-delete').addEventListener('click', async () => {
     if (!confirm('Izbrisati govorni model z naprave? Ob naslednji uporabi se bo prenesel znova.')) return;
-    await deleteModel();
+    await deleteModel($('#speech-model').value);
     toast('Govorni model izbrisan.');
     refreshModelState();
   });
@@ -457,11 +468,14 @@ const mb = (bytes) => (bytes / 1e6).toFixed(0);
 
 /** Glasovni vnos z lokalnim modelom Whisper (slovenščina) – zvok ne zapusti naprave. */
 async function openVoiceLocal() {
-  const downloaded = await isModelDownloaded();
+  const { speechModel } = await store.getSettings();
+  const key = SPEECH_MODELS[speechModel] ? speechModel : DEFAULT_SPEECH_MODEL;
+  const sizeMB = SPEECH_MODELS[key].sizeMB;
+  const downloaded = await isModelDownloaded(key);
   openSheet(`
     ${sheetHead('Povej strošek')}
     <div id="model-dl" ${downloaded ? 'hidden' : ''}>
-      <div class="notice info">Za glasovni vnos se mora <strong>enkrat</strong> prenesti slovenski govorni model (~${MODEL_SIZE_MB} MB, priporočam Wi-Fi).
+      <div class="notice info">Za glasovni vnos se mora <strong>enkrat</strong> prenesti slovenski govorni model (~${sizeMB} MB, priporočam Wi-Fi).
         Prepoznava nato poteka samo na telefonu – zvok ne zapusti naprave.</div>
       <div class="sheet-foot"><button class="btn btn-primary btn-block" id="dl-btn">Prenesi govorni model</button></div>
       <div id="dl-prog" hidden><div class="ocr-progress"><span id="dl-bar"></span></div><div class="mic-status" id="dl-status"></div></div>
@@ -471,10 +485,12 @@ async function openVoiceLocal() {
       <div class="mic-status" id="mic-status">Pripravljam govorni model …</div>
     </div>
     <label class="field"><span>Prepoznano besedilo (lahko ga popraviš ali natipkaš)</span>
-      <textarea class="textarea" id="voice-text" placeholder="npr. V Mercatorju sem porabil 42 evrov za hrano."></textarea>
+      <textarea class="textarea" id="voice-text" placeholder="${SPEECH_MODELS[key].lang === 'en' ? 'e.g. I spent 42 euros on groceries at Mercator' : 'npr. V Mercatorju sem porabil 42 evrov za hrano.'}"></textarea>
     </label>
     <div id="voice-err"></div>
-    <p class="examples">Primeri: »Za bencin sem dal 65 evrov.« · »Včeraj sem plačal 18 evrov za kosilo.« · »V lekarni 12 evrov in 50 centov.«</p>
+    ${SPEECH_MODELS[key].lang === 'en'
+    ? '<p class="examples"><strong>Govori v angleščini.</strong> Primeri: »I spent 50 euros on fuel.« · »Coffee 2 euros.« · »Yesterday I paid 18 euros for lunch.«</p>'
+    : '<p class="examples">Primeri: »Za bencin sem dal 65 evrov.« · »Včeraj sem plačal 18 evrov za kosilo.« · »V lekarni 12 evrov in 50 centov.«</p>'}
     <div class="sheet-foot">
       <button class="btn btn-primary btn-block" id="voice-next">Nadaljuj</button>
     </div>`, (root) => {
@@ -493,7 +509,7 @@ async function openVoiceLocal() {
       err.innerHTML = `<div class="notice err">${esc(message)}</div>`;
     };
 
-    const warm = () => loadModel().then(() => {
+    const warm = () => loadModel(key).then(() => {
       ready = true;
       if (!closed && !rec && !busy) status.textContent = 'Tapni mikrofon in povej strošek.';
     }).catch((e) => {
@@ -508,8 +524,8 @@ async function openVoiceLocal() {
       const bar = $('#dl-bar', root);
       const st = $('#dl-status', root);
       st.textContent = 'Začenjam prenos …';
-      const expected = MODEL_SIZE_MB * 1e6;
-      loadModel(({ loaded, total }) => {
+      const expected = sizeMB * 1e6;
+      loadModel(key, ({ loaded, total }) => {
         if (closed || loaded == null) return;
         const denom = Math.max(total || 0, expected);
         bar.style.width = `${Math.min(100, (loaded / denom) * 100)}%`;
@@ -551,7 +567,7 @@ async function openVoiceLocal() {
         busy = true;
         mic.disabled = true;
         status.textContent = ready ? 'Prepoznavam …' : 'Pripravljam model in prepoznavam …';
-        const result = await transcribe(audio);
+        const result = await transcribe(key, audio);
         if (closed) return;
         text.value = result;
         if (!result) {

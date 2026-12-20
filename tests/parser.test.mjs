@@ -107,3 +107,48 @@ test('opis iz "z ..." (model včasih sliši "z" namesto "za")', () => {
   assert.equal(parseSpokenExpense('z bencin sem dal petinšestdeset evrov.', TODAY).description, 'Bencin');
   assert.equal(parseSpokenExpense('v lekarni sem dal dvanajst evrov in petdeset centov.', TODAY).description, 'Lekarna');
 });
+
+test('kratek opis (primeri uporabnika)', () => {
+  const cases = [
+    ['Jedel sem v restavraciji za 50 eur', 'Restavracija', 'hrana', 5000],
+    ['Za kavo sem dal 2 eur', 'Kava', 'hrana', 200],
+    ['Tankal sem bencin za 50 eur', 'Bencin', 'prevoz', 5000],
+    // tipične napake prepoznave govora
+    ['vedel samo restavraciji za petdeset evrov', 'Restavracija', 'hrana', 5000],
+    ['Zakavo sem dal dva evra', 'Kava', 'hrana', 200],
+    ['Tankal sem benfin za petdeset evrov', 'Bencin', 'prevoz', 5000],
+    ['tankal sem za 40 evrov', 'Gorivo', 'prevoz', 4000],
+  ];
+  for (const [text, desc, cat, cents] of cases) {
+    const r = parseSpokenExpense(text, TODAY);
+    assert.equal(r.description, desc, text);
+    assert.equal(r.category, cat, text);
+    assert.equal(r.amountCents, cents, text);
+  }
+});
+
+test('nerazumljiv stavek ne postane opis', () => {
+  const r = parseSpokenExpense('lepo je nincen za petdeset evrov', TODAY);
+  assert.equal(r.description, '');
+  assert.ok(r.warnings.some((w) => w.includes('Opisa')));
+});
+
+test('angleščina', () => {
+  const cases = [
+    ['I spent 50 euros on fuel', 'Gorivo', 'prevoz', 5000, '2026-12-20'],
+    ['Coffee 2 euros', 'Kava', 'hrana', 200, '2026-12-20'],
+    ['Yesterday I paid forty-two euros for groceries at Mercator', 'Hrana', 'hrana', 4200, '2026-12-19'],
+    ['Gas 55 euros', 'Bencin', 'prevoz', 5500, '2026-12-20'],
+    ['I bought a coffee for 2 euros 50', 'Kava', 'hrana', 250, '2026-12-20'],
+    ['Last Friday I went to the cinema for 9 euros', 'Kino', 'prosti_cas', 900, '2026-12-18'],
+    ['Pharmacy 12 euros and 30 cents', 'Lekarna', 'zdravje', 1230, '2026-12-20'],
+    ['one hundred twenty euros for rent', 'Najemnina', 'dom', 12000, '2026-12-20'],
+  ];
+  for (const [text, desc, cat, cents, date] of cases) {
+    const r = parseSpokenExpense(text, TODAY);
+    assert.equal(r.description, desc, text);
+    assert.equal(r.category, cat, text);
+    assert.equal(r.amountCents, cents, text);
+    assert.equal(r.date, date, text);
+  }
+});

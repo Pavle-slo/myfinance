@@ -4,12 +4,12 @@
 //   "Za bencin sem dal 65 evrov."
 //   "Včeraj sem plačal 18 evrov za kosilo."
 //   "Jučer sam platio 12,50 KM za ručak"  (bosanščina – valuta se prikaže kot EUR)
-import { guessCategory } from './categories.js';
+import { guessCategory, describeExpense, getCategory } from './categories.js';
 import { MERCHANTS } from './merchants.js';
 import { normalize, parseAmountToCents, toISODate } from './format.js';
 import { wordsToDigits } from './numberwords.js';
 
-const CURRENCY = '(?:€|eur(?:o|a|ov|i|ih)?|evr(?:o|a|ov|i|ih|e)?|euro?|e)';
+const CURRENCY = '(?:€|euros|eur(?:o|a|ov|i|ih)?|evr(?:o|a|ov|i|ih|e)?|euro?|e)';
 
 // Števniki z besedo (prepoznavalnik govora običajno vrne števke, to je le rezerva).
 const NUMBER_WORDS = {
@@ -25,13 +25,13 @@ export function extractAmount(text) {
   const t = String(text);
   // "42 evrov in 80 centov" / "42 eura i 80 centi"
   const withCents = new RegExp(
-    `(\\d+)\\s*${CURRENCY}\\s*(?:in|i|,)?\\s*(\\d{1,2})\\s*(?:cent|centov|centa|centi)`, 'i',
+    `(\\d+)\\s*${CURRENCY}\\s*(?:in|i|and|,)?\\s*(\\d{1,2})\\s*(?:cent|centov|centa|centi)`, 'i',
   );
   let m = t.match(withCents);
   if (m) return { cents: Number(m[1]) * 100 + Number(m[2]), index: m.index };
 
   // "15 evrov 20" (govorjeno: evri in centi brez besede "centov")
-  m = t.match(new RegExp(`(\\d+)\\s*${CURRENCY}\\s+(?:in\\s+|i\\s+)?(\\d{1,2})(?=\\s*(?:[.,!?]|$|za\\b|v\\b|pri\\b|u\\b))`, 'i'));
+  m = t.match(new RegExp(`(\\d+)\\s*${CURRENCY}\\s+(?:in\\s+|i\\s+)?(\\d{1,2})(?=\\s*(?:[.,!?]|$|za\\b|v\\b|pri\\b|u\\b|for\\b|at\\b|on\\b|in\\b))`, 'i'));
   if (m) return { cents: Number(m[1]) * 100 + Number(m[2].padEnd(2, '0')), index: m.index };
 
   // Število z valuto: "42,80 €", "42 evrov", "€ 42", "65 eura"
@@ -62,13 +62,13 @@ export function extractAmount(text) {
 }
 
 const WEEKDAYS = [
-  ['nedelj', 'nedjelj'],
-  ['ponedeljek', 'ponedeljk', 'ponedjeljak', 'ponedjeljk'],
-  ['torek', 'tork', 'utorak', 'utork'],
-  ['sredo', 'sreda', 'sredu', 'srijed'],
-  ['cetrtek', 'cetrtk', 'cetvrtak', 'cetvrtk'],
-  ['petek', 'petk', 'petak'],
-  ['soboto', 'sobota', 'subot'],
+  ['nedelj', 'nedjelj', 'sunday'],
+  ['ponedeljek', 'ponedeljk', 'ponedjeljak', 'ponedjeljk', 'monday'],
+  ['torek', 'tork', 'utorak', 'utork', 'tuesday'],
+  ['sredo', 'sreda', 'sredu', 'srijed', 'wednesday'],
+  ['cetrtek', 'cetrtk', 'cetvrtak', 'cetvrtk', 'thursday'],
+  ['petek', 'petk', 'petak', 'friday'],
+  ['soboto', 'sobota', 'subot', 'saturday'],
 ];
 
 /** Najde datum v besedilu. Vrne "YYYY-MM-DD" ali null. */
@@ -79,9 +79,9 @@ export function extractDate(text, today = new Date()) {
     d.setDate(d.getDate() + days);
     return toISODate(d);
   };
-  if (/\b(predvcerajsnjim|prekjucer|prekjuce|prekvcerajsnjim)\b/.test(n)) return shift(-2);
-  if (/\b(vceraj|jucer|juce|jucerj)\b/.test(n)) return shift(-1);
-  if (/\b(danes|danas|nocoj|veceras|zjutraj|jutros)\b/.test(n)) return shift(0);
+  if (/\b(predvcerajsnjim|prekjucer|prekjuce|prekvcerajsnjim)\b|day before yesterday/.test(n)) return shift(-2);
+  if (/\b(vceraj|jucer|juce|jucerj|yesterday)\b/.test(n)) return shift(-1);
+  if (/\b(danes|danas|nocoj|veceras|zjutraj|jutros|today|tonight|this morning)\b/.test(n)) return shift(0);
 
   // "15. 12.", "15.12.2026", "15/12"
   const m = n.match(/\b(\d{1,2})\s*[./]\s*(\d{1,2})\s*\.?\s*(\d{4}|\d{2})?\b/);
@@ -120,6 +120,9 @@ export function extractMerchant(text) {
   // "v/pri/u <Ime>" z veliko začetnico – odrežemo sklonsko končnico
   const m = String(text).match(/\b(?:v|pri|u|kod)\s+([A-ZČŠŽĆĐ][\p{L}'&-]{2,})/u);
   if (m) return stripCaseEnding(m[1]);
+  // angleško: "at Lidl", "in Spar" (brez sklonov)
+  const en = String(text).match(/\b(?:at|in)\s+(?:the\s+)?([A-Z][\p{L}'&-]{2,})/u);
+  if (en) return en[1];
   return null;
 }
 
@@ -168,21 +171,14 @@ export function parseSpokenExpense(input, today = new Date()) {
   const date = extractDate(text, today);
   const merchant = extractMerchant(text);
   const purpose = extractPurpose(text);
-  const cat = guessCategory(`${text} ${merchant || ''}`);
+  const described = describeExpense(text);
+  const guessed = guessCategory(`${text} ${merchant || ''}`);
+  const cat = described ? { id: described.cat, confident: true } : guessed;
 
-  let description = purpose || merchant || '';
-  if (!description) {
-    // Brez "za ..." in brez trgovca: uporabimo očiščen stavek
-    description = String(text)
-      .replace(/\d+([.,]\d+)?\s*(€|evr\w*|eur\w*|km)?/gi, '')
-      .replace(/\b(sem|sam|porabil[a]?|potrosio|potrošio|potrošila|dal[a]?|plačal[a]?|platio|platila|danes|včeraj|jučer|danas)\b/gi, '')
-      .replace(/\s+([.,!?])/g, '$1')
-      .replace(/[\s.,!?]+$/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 60);
-    if (description) description = description.charAt(0).toUpperCase() + description.slice(1);
-  }
+  // Kratek opis: "Bencin", "Kava", "Restavracija" – ne cel stavek
+  let description = described?.label || merchant || (purpose && purpose.split(' ').length <= 2 ? purpose : '')
+    || (cat.confident ? getCategory(cat.id).label : '');
+  if (!description) warnings.push('Opisa nisem prepoznal – vpiši ga (npr. Bencin, Kava).');
 
   return {
     amountCents: amount?.cents ?? null,

@@ -1,14 +1,40 @@
-// Upravljanje lokalnega govornega modela (Whisper base, slovenščina) v Web Workerju.
-// Model (~105 MB) se prenese enkrat s strežnika aplikacije in shrani v predpomnilnik
-// naprave (service worker). Prepoznava teče na telefonu; zvok ne zapusti naprave.
+// Upravljanje lokalnega govornega modela (Whisper, slovenščina) v Web Workerju.
+// Model se prenese enkrat s strežnika aplikacije in shrani v predpomnilnik naprave
+// (service worker). Prepoznava teče na telefonu; zvok ne zapusti naprave.
 
-export const MODEL_CACHE = 'myfinance-models-whisper-base-sl-v1';
-export const MODEL_SIZE_MB = 105;
-const MODEL_BASE = new URL('../models/whisper-base-sl/', import.meta.url).href;
-const MODEL_CHECK_FILE = `${MODEL_BASE}onnx/decoder_model_merged_quantized.onnx`;
+export const SPEECH_MODELS = {
+  small: {
+    id: 'whisper-small-sl',
+    label: 'Slovenščina – natančnejši (small)',
+    lang: 'sl',
+    sizeMB: 290,
+    checkFile: 'onnx/decoder_model_merged_quantized.onnx_data_2',
+  },
+  en: {
+    id: 'whisper-base-en',
+    label: 'Angleščina (base.en)',
+    sizeMB: 78,
+    lang: 'en',
+    checkFile: 'onnx/decoder_model_merged_quantized.onnx',
+  },
+  base: {
+    id: 'whisper-base-sl',
+    label: 'Slovenščina – manjši (base)',
+    lang: 'sl',
+    sizeMB: 105,
+    checkFile: 'onnx/decoder_model_merged_quantized.onnx',
+  },
+};
+export const DEFAULT_SPEECH_MODEL = 'small';
+
+/** Ime predpomnilnika za model – mora se ujemati s sw.js ("myfinance-models-<ime mape>-v1"). */
+export const modelCacheName = (key) => `myfinance-models-${SPEECH_MODELS[key].id}-v1`;
+const modelUrl = (key, file) => new URL(`../models/${SPEECH_MODELS[key].id}/${file}`, import.meta.url).href;
 
 let worker = null;
+let readyModel = null;
 let readyPromise = null;
+let readyReject = null;
 let nextId = 1;
 const pending = new Map();
 const progressListeners = new Set();
@@ -20,18 +46,29 @@ export function isLocalSpeechSupported() {
 }
 
 /** Ali je model že shranjen na napravi. */
-export async function isModelDownloaded() {
+export async function isModelDownloaded(key) {
   try {
-    const cache = await caches.open(MODEL_CACHE);
-    return Boolean(await cache.match(MODEL_CHECK_FILE));
+    const cache = await caches.open(modelCacheName(key));
+    return Boolean(await cache.match(modelUrl(key, SPEECH_MODELS[key].checkFile)));
   } catch {
     return false;
   }
 }
 
-export async function deleteModel() {
-  if (worker) { worker.terminate(); worker = null; readyPromise = null; }
-  await caches.delete(MODEL_CACHE);
+export async function deleteModel(key) {
+  if (worker && readyModel === key) { worker.terminate(); worker = null; readyPromise = null; readyModel = null; }
+  await caches.delete(modelCacheName(key));
+}
+
+function resetWorker(message) {
+  const err = new Error(message);
+  for (const p of pending.values()) p.reject(err);
+  pending.clear();
+  readyReject?.(err);
+  readyReject = null;
+  worker = null;
+  readyPromise = null;
+  readyModel = null;
 }
 
 function getWorker() {
@@ -50,55 +87,52 @@ function getWorker() {
       pending.delete(data.id);
       if (data.type === 'result') p.resolve(data.text);
       else p.reject(new Error(data.message));
-    } else if (data.type === 'error' && !data.id) {
-      progressListeners.forEach((fn) => fn({ error: data.message }));
     }
   };
   worker.onerror = (e) => {
-    const err = new Error(`Govorni model se je ustavil: ${e.message || 'neznana napaka'}`);
-    for (const p of pending.values()) p.reject(err);
-    pending.clear();
-    worker = null;
-    readyPromise = null;
+    resetWorker(`Govorni model se je ustavil (${e.message || 'verjetno je zmanjkalo pomnilnika'}). `
+      + 'Poskusi znova ali v Nastavitvah izberi manjši model.');
   };
   return worker;
 }
 
-function request(type, payload = {}, transfer = []) {
-  const id = nextId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    getWorker().postMessage({ type, id, ...payload }, transfer);
-  });
-}
-
 /**
- * Naloži model (prvič: prenos ~105 MB; pozneje iz predpomnilnika).
+ * Naloži model (prvič: prenos; pozneje iz predpomnilnika).
  * onProgress({ loaded, total }) v bajtih.
  */
-export function loadModel(onProgress) {
+export function loadModel(key, onProgress) {
   if (onProgress) progressListeners.add(onProgress);
-  if (!readyPromise) {
+  if (!readyPromise || readyModel !== key) {
     fileProgress.clear();
+    readyModel = key;
     const w = getWorker();
+    const id = nextId++;
     readyPromise = new Promise((resolve, reject) => {
+      readyReject = reject;
       const onMsg = ({ data }) => {
-        if (data.type === 'ready') { w.removeEventListener('message', onMsg); resolve(); }
-        if (data.type === 'error' && !data.id) {
+        if (data.type === 'ready' && data.model === SPEECH_MODELS[key].id) {
           w.removeEventListener('message', onMsg);
-          readyPromise = null;
+          resolve();
+        }
+        if (data.type === 'error' && data.id === id) {
+          w.removeEventListener('message', onMsg);
+          if (readyModel === key) { readyPromise = null; readyModel = null; }
           reject(new Error(data.message));
         }
       };
       w.addEventListener('message', onMsg);
-      w.postMessage({ type: 'load' });
+      w.postMessage({ type: 'load', id, model: SPEECH_MODELS[key].id });
     });
   }
   return readyPromise.finally(() => { if (onProgress) progressListeners.delete(onProgress); });
 }
 
 /** Prepozna govor iz Float32Array (16 kHz). Vrne besedilo. */
-export async function transcribe(audio) {
-  await loadModel();
-  return request('transcribe', { audio }, [audio.buffer]);
+export async function transcribe(key, audio) {
+  await loadModel(key);
+  const id = nextId++;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    getWorker().postMessage({ type: 'transcribe', id, model: SPEECH_MODELS[key].id, audio }, [audio.buffer]);
+  });
 }
