@@ -46,7 +46,10 @@ export function startRecording({ onLevel, onSpeech, maxMs = 20000, silenceMs = 1
   let rejectDone;
   const done = new Promise((res, rej) => { resolveDone = res; rejectDone = rej; });
 
+  const timers = [];
+  let frames = 0;
   const cleanup = () => {
+    timers.forEach(clearTimeout);
     try { node?.disconnect(); source?.disconnect(); } catch { /* */ }
     stream?.getTracks().forEach((t) => t.stop()); // sprosti mikrofon (oranžna pika izgine)
     ctx.close().catch(() => {});
@@ -56,6 +59,10 @@ export function startRecording({ onLevel, onSpeech, maxMs = 20000, silenceMs = 1
     if (stopped) return;
     stopped = true;
     cleanup();
+    if (reason === 'no-audio') {
+      rejectDone(Object.assign(new Error('Mikrofon ne pošilja zvoka. Zapri in ponovno odpri okno »Povej strošek« ter poskusi znova.'), { code: 'no-audio' }));
+      return;
+    }
     if (reason === 'no-speech' && !speechDetected) {
       rejectDone(Object.assign(new Error('Nisem zaznal govora. Govori bližje telefonu in poskusi znova.'), { code: 'no-speech' }));
       return;
@@ -86,8 +93,13 @@ export function startRecording({ onLevel, onSpeech, maxMs = 20000, silenceMs = 1
       const mute = ctx.createGain();
       mute.gain.value = 0;
       startedAt = performance.now();
+      // Varovalke neodvisno od zvočnih povratnih klicev (če zvok sploh ne pride, ne visimo)
+      timers.push(setTimeout(() => { if (!stopped && frames === 0) stop('no-audio'); }, 3000));
+      timers.push(setTimeout(() => { if (!stopped && !speechDetected) stop('no-speech'); }, noSpeechMs + 500));
+      timers.push(setTimeout(() => { if (!stopped) stop('max'); }, maxMs + 500));
       node.onaudioprocess = (e) => {
         if (stopped) return;
+        frames += 1;
         const data = e.inputBuffer.getChannelData(0);
         chunks.push(new Float32Array(data));
         let sum = 0;

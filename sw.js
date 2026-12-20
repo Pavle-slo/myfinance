@@ -2,7 +2,7 @@
 // - Lupina aplikacije se predpomni ob namestitvi.
 // - OCR in govorne knjižnice (vendor/) ter govorni model (models/, ~105 MB) se predpomnijo ob prvi uporabi.
 // Ob spremembi datotek povečaj VERSION.
-const VERSION = 'v4';
+const VERSION = 'v5';
 const SHELL_CACHE = `myfinance-shell-${VERSION}`;
 const VENDOR_CACHE = 'myfinance-vendor-v2'; // tesseract 7 + transformers 4
 // Mora se ujemati z MODEL_CACHE v js/local-speech.js
