@@ -1,0 +1,107 @@
+// Izračuni za grafe. Brez DOM-a (testirljivo v Node). Vsi zneski so v centih.
+import { addMonths, fromISODate, monthKey } from './format.js';
+
+/** "2026-02" -> 28 */
+export function daysInMonth(month) {
+  const [y, m] = month.split('-').map(Number);
+  return new Date(y, m, 0).getDate();
+}
+
+/** Vsota po dnevih meseca: tabela dolžine daysInMonth (indeks 0 = 1. dan). */
+export function dailyTotals(expenses, month) {
+  const out = new Array(daysInMonth(month)).fill(0);
+  for (const e of expenses) {
+    if (monthKey(e.date) !== month) continue;
+    const d = Number(e.date.slice(8, 10));
+    if (d >= 1 && d <= out.length) out[d - 1] += e.amountCents;
+  }
+  return out;
+}
+
+export function cumulative(values) {
+  let s = 0;
+  return values.map((v) => (s += v));
+}
+
+/** Koliko dni meseca je že minilo (za tekoči mesec do danes, za pretekle ves mesec, za prihodnje 0). */
+export function daysElapsed(month, today = new Date()) {
+  const cur = monthKey(today);
+  if (month < cur) return daysInMonth(month);
+  if (month > cur) return 0;
+  return today.getDate();
+}
+
+/** Povprečje na dan in napoved porabe do konca meseca. */
+export function projection(spentCents, month, today = new Date()) {
+  const total = daysInMonth(month);
+  const elapsed = daysElapsed(month, today);
+  const perDay = elapsed > 0 ? Math.round(spentCents / elapsed) : 0;
+  const projected = elapsed >= total ? spentCents : Math.round(perDay * total);
+  return { elapsed, total, perDay, projected, finished: elapsed >= total };
+}
+
+export const WEEKDAYS = ['Pon', 'Tor', 'Sre', 'Čet', 'Pet', 'Sob', 'Ned'];
+
+/** Vsota in število po dnevih v tednu (0 = ponedeljek). */
+export function weekdayTotals(expenses) {
+  const sum = new Array(7).fill(0);
+  const count = new Array(7).fill(0);
+  for (const e of expenses) {
+    const wd = (fromISODate(e.date).getDay() + 6) % 7;
+    sum[wd] += e.amountCents;
+    count[wd] += 1;
+  }
+  return { sum, count };
+}
+
+export function topExpenses(expenses, n = 5) {
+  return [...expenses].sort((a, b) => b.amountCents - a.amountCents || b.date.localeCompare(a.date)).slice(0, n);
+}
+
+/** Združi po opisu (ali trgovini), npr. znotraj kategorije: "Kava" 12 €, "Pivo" 8 €. */
+export function groupByLabel(expenses, fallback = 'Brez opisa') {
+  const map = new Map();
+  for (const e of expenses) {
+    const label = (e.description || e.merchant || '').trim() || fallback;
+    const key = label.toLocaleLowerCase('sl');
+    const g = map.get(key) || { label, cents: 0, count: 0 };
+    g.cents += e.amountCents;
+    g.count += 1;
+    map.set(key, g);
+  }
+  return [...map.values()].sort((a, b) => b.cents - a.cents);
+}
+
+/** Zadnjih n mesecev do vključno endMonth (najstarejši prvi), manjkajoči meseci z ničlami. */
+export function lastMonths(monthTotals, endMonth, n) {
+  const out = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const mk = addMonths(endMonth, -i);
+    const f = monthTotals.find((m) => m.month === mk);
+    out.push(f || { month: mk, spentCents: 0, budgetCents: 0, count: 0, byCategory: {} });
+  }
+  return out;
+}
+
+/** Lepa zgornja meja osi in razdelki (v centih), npr. 1730 € -> 2000 € s koraki po 500 €. */
+export function niceScale(maxCents, ticks = 4) {
+  const max = Math.max(maxCents, 100);
+  const rough = max / ticks;
+  const pow = 10 ** Math.floor(Math.log10(rough));
+  const step = [1, 2, 2.5, 5, 10].map((f) => f * pow).find((s) => s >= rough);
+  const top = Math.ceil(max / step) * step;
+  const out = [];
+  for (let v = 0; v <= top + 1e-9; v += step) out.push(Math.round(v));
+  return { max: top, ticks: out };
+}
+
+/** Kratek zapis za osi: 250000 -> "2,5k €", 4500 -> "45 €". */
+export function formatEURShort(cents) {
+  const e = cents / 100;
+  if (Math.abs(e) >= 1000) {
+    const k = e / 1000;
+    return `${(Math.round(k * 10) / 10).toString().replace('.', ',')}k €`;
+  }
+  return `${Math.round(e)} €`;
+}
+

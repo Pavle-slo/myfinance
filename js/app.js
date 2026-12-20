@@ -4,6 +4,10 @@ import {
   toISODate, parseAmountToCents, centsToInput,
 } from './format.js';
 import { CATEGORIES, getCategory, guessCategory } from './categories.js';
+import {
+  dailyTotals, cumulative, projection, weekdayTotals, WEEKDAYS, topExpenses, groupByLabel, lastMonths, daysInMonth,
+} from './stats.js';
+import { barChart, cumulativeChart, sparkBars } from './charts.js';
 import * as store from './store.js';
 import { requestPersistence } from './db.js';
 import { parseSpokenExpense } from './parser.js';
@@ -42,8 +46,11 @@ function toast(msg) {
 // ====================== Usmerjanje ======================
 
 function currentRoute() {
-  const r = location.hash.replace(/^#\/?/, '');
-  return ['pregled', 'stroski', 'nastavitve'].includes(r) ? r : 'pregled';
+  const [r, sub] = location.hash.replace(/^#\/?/, '').split('/');
+  const catId = r === 'grafi' && sub ? decodeURIComponent(sub) : null;
+  if (catId !== state.catId) state.catAll = false;
+  state.catId = catId;
+  return ['pregled', 'stroski', 'grafi', 'nastavitve'].includes(r) ? r : 'pregled';
 }
 
 async function render() {
@@ -57,6 +64,7 @@ async function render() {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === state.route));
   if (state.route === 'pregled') await renderOverview();
   else if (state.route === 'stroski') await renderExpenses();
+  else if (state.route === 'grafi') await (state.catId ? renderCategory(state.catId) : renderCharts());
   else await renderSettings();
 }
 
@@ -290,6 +298,219 @@ function renderComparison(months, current) {
     <div class="cmp-legend"><span>▬ poraba</span><span>| budget</span></div>${deltaHtml}</div>`;
 }
 
+// ====================== Grafi ======================
+
+const pctOf = (a, b) => (b > 0 ? Math.round((a / b) * 100) : 0);
+
+function kpi(label, value, sub = '') {
+  return `<div class="kpi"><div class="k-label">${esc(label)}</div><div class="k-val num">${value}</div>${sub ? `<div class="k-sub">${sub}</div>` : ''}</div>`;
+}
+
+function chartCard(title, body, note = '') {
+  return `<section class="card chart-card"><h2>${esc(title)}</h2>${note ? `<p class="small muted chart-note">${note}</p>` : ''}${body}</section>`;
+}
+
+function dailyBars(expenses, month, refValue) {
+  const daily = dailyTotals(expenses, month);
+  const todayIdx = month === CURRENT_MONTH() ? new Date().getDate() - 1 : -1;
+  return barChart(daily.map((v, i) => ({
+    label: `${i + 1}.`, value: v, active: i === todayIdx,
+    tip: `${i + 1}. ${formatMonthShort(month)}: ${formatEUR(v)}`,
+  })), { height: 170, labelEvery: 5, refValue, refLabel: refValue ? 'dnevni budget' : '' });
+}
+
+function weekdayBars(expenses) {
+  const { sum, count } = weekdayTotals(expenses);
+  const maxI = sum.indexOf(Math.max(...sum));
+  return barChart(sum.map((v, i) => ({
+    label: WEEKDAYS[i], value: v, active: v > 0 && i === maxI,
+    tip: `${WEEKDAYS[i]}: ${formatEUR(v)} · ${count[i]} ${plural(count[i], 'strošek', 'stroška', 'stroški', 'stroškov')}`,
+  })), { height: 160 });
+}
+
+function monthBars(list, valueOf, refOf) {
+  return barChart(list.map((m) => ({
+    label: formatMonthShort(m.month).slice(0, 3), value: valueOf(m), active: m.month === state.month,
+    tip: `${formatMonth(m.month)}: ${formatEUR(valueOf(m))}${refOf && m.budgetCents ? ` od ${formatEUR(m.budgetCents)} (${pctOf(m.spentCents, m.budgetCents)} %)` : ''}`,
+  })), { height: 170 });
+}
+
+async function renderCharts() {
+  const [s, months] = await Promise.all([store.getMonthSummary(state.month), store.getMonthlyTotals()]);
+  view.classList.remove('has-actions');
+  const days = daysInMonth(state.month);
+  const proj = projection(s.spentCents, state.month);
+  const isCurrent = state.month === CURRENT_MONTH();
+  const has = s.expenses.length > 0;
+  const biggest = topExpenses(s.expenses, 1)[0];
+
+  // Kumulativa do danes (tekoči mesec) oz. do konca meseca
+  const daily = dailyTotals(s.expenses, state.month);
+  const shownDays = Math.max(1, proj.elapsed || days);
+  const cum = cumulative(daily).slice(0, shownDays);
+  const tips = cum.map((v, i) => `${i + 1}. dan: skupaj ${formatEUR(v)}${daily[i] ? ` (+${formatEUR(daily[i])})` : ''}`
+    + (s.budgetCents ? ` · tempo ${formatEUR(Math.round((s.budgetCents * (i + 1)) / days))}` : ''));
+  const paceNow = s.budgetCents ? Math.round((s.budgetCents * shownDays) / days) : 0;
+  const paceDiff = s.spentCents - paceNow;
+  const paceNote = s.budgetCents && has
+    ? (paceDiff > 0
+      ? `Si <strong>${formatEUR(paceDiff)} nad</strong> enakomernim tempom.`
+      : `Si <strong>${formatEUR(-paceDiff)} pod</strong> enakomernim tempom.`)
+    : '';
+
+  // Kategorije – delež
+  const cats = Object.entries(s.byCategory).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  const catMax = cats.length ? cats[0][1] : 1;
+  const catRows = cats.map(([id, cents]) => {
+    const c = getCategory(id);
+    const n = s.expenses.filter((e) => e.category === id).length;
+    return `<a class="cat-link" href="#/grafi/${encodeURIComponent(id)}">
+      <span class="ic">${icon(c.icon)}</span>
+      <span class="mid"><span class="top"><span class="name">${esc(c.label)}</span><span class="amt num">${formatEUR(cents)}</span></span>
+        <span class="bar"><span style="width:${Math.max(3, (cents / catMax) * 100)}%"></span></span>
+        <span class="small muted">${pctOf(cents, s.spentCents)} % porabe · ${n} ${plural(n, 'strošek', 'stroška', 'stroški', 'stroškov')}</span></span>
+      <span class="chev">${icon('chev-r')}</span></a>`;
+  }).join('');
+
+  // Male večkratnice: vsaka kategorija skozi zadnjih 6 mesecev
+  const six = lastMonths(months, state.month, 6);
+  const multiples = CATEGORIES.filter((c) => six.some((m) => m.byCategory[c.id])).map((c) => {
+    const vals = six.map((m) => m.byCategory[c.id] || 0);
+    const prev = vals[4];
+    const curV = vals[5];
+    const d = curV - prev;
+    return `<a class="mult-row" href="#/grafi/${encodeURIComponent(c.id)}">
+      <span class="name">${esc(c.label)}</span>${sparkBars(vals)}
+      <span class="num amt">${formatEUR(curV)}${prev || curV ? `<span class="delta ${d > 0 ? 'up' : 'down'}">${d === 0 ? '±0' : `${d > 0 ? '+' : '−'}${formatEUR(Math.abs(d)).replace(/,\d\d/, '')}`}</span>` : ''}</span></a>`;
+  }).join('');
+
+  const twelve = lastMonths(months, state.month, 12);
+  const firstData = twelve.findIndex((m) => m.count > 0);
+  const trend = twelve.slice(Math.max(0, Math.min(firstData === -1 ? 6 : firstData, 6)));
+
+  view.innerHTML = `
+    <header class="header"><div><h1>Grafi</h1>${monthSwitch()}</div></header>
+
+    <div class="kpis">
+      ${kpi('Porabljeno', formatEUR(s.spentCents), s.budgetCents ? `${pctOf(s.spentCents, s.budgetCents)} % budgeta` : '')}
+      ${kpi('Povprečno na dan', formatEUR(proj.perDay), `${proj.elapsed} od ${days} dni`)}
+      ${isCurrent && !proj.finished
+    ? kpi('Napoved za mesec', formatEUR(proj.projected), s.budgetCents ? (proj.projected > s.budgetCents ? `<span class="warn-txt">▲ ${formatEUR(proj.projected - s.budgetCents)} čez budget</span>` : `▼ ${formatEUR(s.budgetCents - proj.projected)} pod budgetom`) : '')
+    : kpi(s.remainingCents < 0 ? 'Prekoračeno' : 'Ostalo', formatEUR(Math.abs(s.remainingCents)), s.remainingCents < 0 ? '<span class="warn-txt">▲ čez budget</span>' : '')}
+      ${kpi('Največji strošek', biggest ? formatEUR(biggest.amountCents) : '–', biggest ? esc(biggest.description || biggest.merchant || getCategory(biggest.category).label) : '')}
+    </div>
+
+    ${has ? chartCard('Poraba skozi mesec', cumulativeChart(cum, days, s.budgetCents, tips)
+      + `<div class="legend"><span><i class="sw line"></i>poraba</span><span><i class="sw dash"></i>enakomeren tempo do budgeta</span></div>`, paceNote) : ''}
+
+    <section class="card chart-card">
+      <h2>Po kategorijah</h2>
+      ${cats.length ? `<p class="small muted chart-note">Tapni kategorijo za vse njene stroške in grafe.</p><div class="cat-links">${catRows}</div>` : '<div class="empty">V tem mesecu še ni stroškov.</div>'}
+    </section>
+
+    ${has ? chartCard('Dnevna poraba', dailyBars(s.expenses, state.month, s.budgetCents ? Math.round(s.budgetCents / days) : 0)) : ''}
+    ${has ? chartCard('Po dnevih v tednu', weekdayBars(s.expenses), 'Skupna poraba po dnevih v tednu v tem mesecu.') : ''}
+
+    ${chartCard('Poraba po mesecih', monthBars(trend, (m) => m.spentCents, true), 'Temnejši stolpec je izbrani mesec.')}
+    ${multiples ? chartCard('Kategorije skozi 6 mesecev', `<div class="mults">${multiples}</div>`, `${formatMonthShort(six[0].month)} – ${formatMonthShort(six[5].month)}; znesek in razlika glede na prejšnji mesec.`) : ''}
+
+    ${has ? `<h2 class="section-title">Največji stroški</h2><div class="list">${topExpenses(s.expenses, 5).map(expenseRow).join('')}</div>` : ''}
+    <p class="small muted" style="margin:16px 6px 0">Tapni stolpec ali točko na grafu za natančen znesek.</p>`;
+}
+
+async function renderCategory(catId) {
+  const cat = getCategory(catId);
+  const [s, months, all] = await Promise.all([store.getMonthSummary(state.month), store.getMonthlyTotals(), store.listExpenses()]);
+  view.classList.remove('has-actions');
+  const mine = s.expenses.filter((e) => e.category === cat.id);
+  const allMine = all.filter((e) => e.category === cat.id);
+  const total = mine.reduce((a, e) => a + e.amountCents, 0);
+  const prevMonth = addMonths(state.month, -1);
+  const prevTotal = months.find((m) => m.month === prevMonth)?.byCategory[cat.id] || 0;
+  const d = total - prevTotal;
+  const twelve = lastMonths(months, state.month, 12);
+  const firstData = twelve.findIndex((m) => m.byCategory[cat.id]);
+  const trend = twelve.slice(Math.max(0, Math.min(firstData === -1 ? 6 : firstData, 6)));
+  const groups = groupByLabel(mine).slice(0, 8);
+  const gMax = groups.length ? groups[0].cents : 1;
+  const allTime = allMine.reduce((a, e) => a + e.amountCents, 0);
+  const monthsWith = new Set(allMine.map((e) => e.month)).size;
+
+  // Vsi meseci: združeno po mesecih
+  let allList = '';
+  if (state.catAll) {
+    const byMonth = new Map();
+    for (const e of allMine) { if (!byMonth.has(e.month)) byMonth.set(e.month, []); byMonth.get(e.month).push(e); }
+    allList = [...byMonth.entries()].map(([m, list]) => `
+      <div class="day-head" style="display:flex;justify-content:space-between"><span>${esc(formatMonth(m))}</span><span class="num">${formatEUR(list.reduce((a, e) => a + e.amountCents, 0))}</span></div>
+      <div class="list">${list.map(expenseRow).join('')}</div>`).join('');
+  }
+
+  view.innerHTML = `
+    <header class="header cat-head">
+      <a class="icon-btn" href="#/grafi" aria-label="Nazaj na grafe">${icon('chev-l')}</a>
+      <div class="logo soft">${icon(cat.icon)}</div>
+      <div><h1>${esc(cat.label)}</h1>${monthSwitch()}</div>
+    </header>
+
+    <div class="kpis">
+      ${kpi(formatMonth(state.month), formatEUR(total),
+        prevTotal || total ? `${d > 0 ? '<span class="warn-txt">▲' : '▼'} ${formatEUR(Math.abs(d))}${d > 0 ? '</span>' : ''} glede na prejšnji mesec` : '')}
+      ${kpi('Delež porabe', `${pctOf(total, s.spentCents)} %`, `od ${formatEUR(s.spentCents)}`)}
+      ${kpi('Število stroškov', String(mine.length), mine.length ? `povprečno ${formatEUR(Math.round(total / mine.length))}` : '')}
+      ${kpi('Vsi meseci skupaj', formatEUR(allTime), monthsWith ? `povprečno ${formatEUR(Math.round(allTime / monthsWith))} / mesec` : '')}
+    </div>
+
+    ${chartCard('Po mesecih', monthBars(trend, (m) => m.byCategory[cat.id] || 0, false), 'Temnejši stolpec je izbrani mesec.')}
+
+    ${groups.length ? `<section class="card chart-card"><h2>Za kaj</h2>
+      ${groups.map((g) => `<div class="cat-row"><span class="name">${esc(g.label)}</span>
+        <span class="bar"><span style="width:${Math.max(3, (g.cents / gMax) * 100)}%;background:var(--green-600)"></span></span>
+        <span class="amt num">${formatEUR(g.cents)}<span class="small muted"> · ${g.count}×</span></span></div>`).join('')}
+    </section>` : ''}
+
+    ${mine.length ? chartCard('Po dnevih', dailyBars(mine, state.month, 0)) : ''}
+    ${mine.length > 2 ? chartCard('Po dnevih v tednu', weekdayBars(mine)) : ''}
+
+    <h2 class="section-title">Stroški · ${esc(formatMonth(state.month))}</h2>
+    ${mine.length ? `<div class="list">${mine.map(expenseRow).join('')}</div>` : '<div class="card" style="margin-top:0"><div class="empty">V tem mesecu ni stroškov v tej kategoriji.</div></div>'}
+
+    <div style="margin-top:14px">
+      <button class="btn btn-soft btn-block" data-action="toggle-cat-all">${state.catAll ? 'Skrij stroške vseh mesecev' : `Pokaži vse stroške te kategorije (${allMine.length})`}</button>
+    </div>
+    ${allList}`;
+}
+
+// ---- Namig ob dotiku grafa ----
+const chartTip = document.createElement('div');
+chartTip.className = 'chart-tip';
+chartTip.hidden = true;
+document.body.appendChild(chartTip);
+let tipTarget = null;
+function hideTip() {
+  chartTip.hidden = true;
+  tipTarget?.classList.remove('on');
+  tipTarget = null;
+}
+document.addEventListener('click', (e) => {
+  const hit = e.target.closest?.('.hit[data-tip]');
+  if (!hit) { hideTip(); return; }
+  if (hit === tipTarget) { hideTip(); return; }
+  hideTip();
+  tipTarget = hit;
+  hit.classList.add('on');
+  chartTip.textContent = hit.dataset.tip;
+  chartTip.hidden = false;
+  const r = hit.getBoundingClientRect();
+  const tw = chartTip.offsetWidth;
+  const left = Math.min(window.innerWidth - tw - 8, Math.max(8, r.left + r.width / 2 - tw / 2));
+  const top = Math.max(8, r.top - chartTip.offsetHeight - 6);
+  chartTip.style.left = `${left}px`;
+  chartTip.style.top = `${top}px`;
+});
+window.addEventListener('scroll', hideTip, { passive: true });
+window.addEventListener('hashchange', hideTip);
+
 // ====================== Nastavitve ======================
 
 async function renderSettings() {
@@ -352,7 +573,7 @@ async function renderSettings() {
       <p><strong>Računi (OCR):</strong> besedilo se prebere lokalno v brskalniku (Tesseract.js). Fotografija ne zapusti naprave in se po obdelavi zavrže – shrani se samo potrjen strošek in postavke.</p>
       <p><strong>Govor (lokalni model):</strong> zvok se prepozna na telefonu z modelom Whisper, prilagojenim za slovenščino. Zvok ne zapusti naprave in se po prepoznavi zavrže.</p>
       <p><strong>Govor (prepoznava brskalnika):</strong> če jo izbereš, zvok obdela Apple na svojih strežnikih (brezplačno).</p>
-      <p class="small muted">MyFinance 0.3 · prva faza</p>
+      <p class="small muted">MyFinance 0.4 · prva faza</p>
     </section>`;
 
   $('#budget-form').addEventListener('submit', async (e) => {
@@ -1014,6 +1235,7 @@ document.addEventListener('click', async (e) => {
     case 'next-month': if (state.month < CURRENT_MONTH()) { state.month = addMonths(state.month, 1); render(); } break;
     case 'voice': openVoice(); break;
     case 'quick-add': openQuickAdd(); break;
+    case 'toggle-cat-all': state.catAll = !state.catAll; render(); break;
     case 'quick-cat': openQuickAmount(el.dataset.cat); break;
     case 'delete-month':
       if (confirm(`Izbrisati vse stroške v mesecu ${formatMonth(state.month).toLowerCase()}? Budget ostane.`)) {
