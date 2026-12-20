@@ -141,6 +141,15 @@ export async function deleteExpense(id) {
   await idb.put('expenses', { ...existing, deleted: true, updatedAt: nowISO(), deviceId: await getDeviceId() });
 }
 
+/** Izbriše (tombstone) vse stroške meseca ali – pri month=null – vse stroške. Vrne število izbrisanih. */
+export async function deleteExpenses(month = null) {
+  const rows = (month ? await idb.getAllByIndex('expenses', 'month', month) : await idb.getAll('expenses')).filter((e) => !e.deleted);
+  const ts = nowISO();
+  const deviceId = await getDeviceId();
+  if (rows.length) await idb.putMany('expenses', rows.map((e) => ({ ...e, deleted: true, updatedAt: ts, deviceId })));
+  return rows.length;
+}
+
 export async function getExpense(id) {
   const e = await idb.get('expenses', id);
   return e && !e.deleted ? e : null;

@@ -6,26 +6,39 @@ export const CATEGORIES = [
   {
     id: 'hrana', label: 'Hrana', icon: 'cart',
     keywords: [
-      'hran', 'kosil', 'vecerj', 'zajtrk', 'malic', 'namirnic', 'trgovin', 'kruh', 'mlek', 'sadj', 'zelenjav',
-      'pic', 'burek', 'restavr', 'gostiln', 'kav', 'kafe', 'kafic', 'slascic', 'sendvic', 'pekarn',
+      'hran', 'namirnic', 'trgovin', 'kruh', 'mlek', 'sadj', 'zelenjav', 'slascic', 'sendvic', 'pekarn',
       'mercator', 'merkator', 'spar', 'eurospar', 'interspar', 'tus', 'hofer', 'lidl', 'jager', 'konzum', 'bingo', 'amko',
-      'mcdonald', 'wolt', 'glovo', 'rucak', 'rucka', 'vecer', 'dorucak', 'namirnice', 'hrane',
+      'namirnice', 'hrane',
     ],
   },
   {
-    id: 'prevoz', label: 'Prevoz', icon: 'fuel',
+    id: 'restavracije', label: 'Restavracije', icon: 'food',
     keywords: [
-      'benc', 'goriv', 'dizel', 'diesel', 'nafta', 'petrol', 'omv', 'mol', 'shell', 'parkir', 'avtobus', 'autobus',
-      'vlak', 'voz', 'taksi', 'taxi', 'bolt', 'uber', 'cestnin', 'vinjet', 'avtomehan', 'servis', 'pnevmat', 'gume',
-      'registracij', 'avto', 'auto', 'karta za', 'letalsk', 'urbana',
+      'restavr', 'restaur', 'restoran', 'gostiln', 'pic', 'pizz', 'burek', 'kosil', 'vecerj', 'zajtrk', 'malic',
+      'mcdonald', 'wolt', 'glovo', 'rucak', 'rucka', 'dorucak', 'kebab', 'hamburg',
     ],
   },
   {
-    id: 'dom', label: 'Dom', icon: 'home',
+    id: 'kava', label: 'Kava in pijača', icon: 'cup',
+    keywords: ['kav', 'kafe', 'kafic', 'pijac', 'pice', 'pivo', 'piva', 'vino', 'bar', 'pub', 'sok', 'coffee'],
+  },
+  {
+    id: 'gorivo', label: 'Gorivo', icon: 'fuel',
+    keywords: ['benc', 'benz', 'goriv', 'dizel', 'diesel', 'nafta', 'petrol', 'omv', 'mol', 'shell', 'tankal', 'natankal', 'polnjenj'],
+  },
+  {
+    id: 'prevoz', label: 'Prevoz', icon: 'car',
+    keywords: [
+      'parkir', 'avtobus', 'autobus', 'vlak', 'voz', 'taksi', 'taxi', 'bolt', 'uber', 'cestnin', 'vinjet', 'avtomehan',
+      'servis', 'pnevmat', 'gume', 'registracij', 'avto', 'auto', 'karta za', 'letalsk', 'urbana',
+    ],
+  },
+  {
+    id: 'dom', label: 'Dom in položnice', icon: 'home',
     keywords: [
       'najem', 'najemnin', 'stanarin', 'kirij', 'elektrik', 'struj', 'vod', 'ogrevan', 'plin', 'grijanj', 'rezij',
       'ikea', 'bauhaus', 'merkur', 'obi', 'jysk', 'pohistv', 'namjestaj', 'cistil', 'gospodinjsk', 'stanovanj',
-      'stan', 'dom', 'kuhinj', 'popravil', 'smeti', 'komunal',
+      'stan', 'dom', 'kuhinj', 'popravil', 'smeti', 'komunal', 'polozn',
     ],
   },
   {
@@ -38,9 +51,9 @@ export const CATEGORIES = [
   {
     id: 'prosti_cas', label: 'Prosti čas', icon: 'ticket',
     keywords: [
-      'kino', 'koncert', 'izlet', 'fitnes', 'fitness', 'teretan', 'sport', 'igr', 'pijac', 'pice', 'bar', 'pub',
+      'kino', 'koncert', 'izlet', 'fitnes', 'fitness', 'teretan', 'sport', 'igr',
       'potovan', 'putovan', 'hotel', 'dopust', 'odmor', 'decathlon', 'hervis', 'knjig', 'muzej', 'gledalisc',
-      'kazalisn', 'zabav', 'hobi', 'darilo', 'poklon', 'izlazak', 'izhod', 'pivo',
+      'kazalisn', 'zabav', 'hobi', 'darilo', 'poklon', 'izlazak', 'izhod',
     ],
   },
   {
@@ -95,9 +108,9 @@ export function guessCategory(text) {
 // Slovar pogostih stroškov: iz stavka naredi kratek opis ("Bencin", "Kava", "Restavracija").
 // "full" je cela beseda za približno ujemanje (napake prepoznave govora, npr. "benfin").
 export const VOCAB = [
-  { label: 'Bencin', cat: 'prevoz', stems: ['bencin', 'benzin', 'gasoline'], words: ['gas', 'petrol'], full: 'bencin' },
-  { label: 'Dizel', cat: 'prevoz', stems: ['dizel', 'diesel'], full: 'dizel' },
-  { label: 'Gorivo', cat: 'prevoz', stems: ['goriv', 'fuel'], full: 'gorivo' },
+  { label: 'Bencin', cat: 'gorivo', stems: ['bencin', 'benzin', 'gasoline'], words: ['gas', 'petrol'], full: 'bencin' },
+  { label: 'Dizel', cat: 'gorivo', stems: ['dizel', 'diesel'], full: 'dizel' },
+  { label: 'Gorivo', cat: 'gorivo', stems: ['goriv', 'fuel'], full: 'gorivo' },
   { label: 'Parkiranje', cat: 'prevoz', stems: ['parkir', 'parking'], full: 'parkiranje' },
   { label: 'Avtobus', cat: 'prevoz', stems: ['avtobus', 'autobus'], words: ['bus'], full: 'avtobus' },
   { label: 'Vlak', cat: 'prevoz', stems: ['vlak'], words: ['train'] },
@@ -105,18 +118,18 @@ export const VOCAB = [
   { label: 'Vinjeta', cat: 'prevoz', stems: ['vinjet', 'vignette'], full: 'vinjeta' },
   { label: 'Cestnina', cat: 'prevoz', stems: ['cestnin'], words: ['toll', 'tolls'], full: 'cestnina' },
   { label: 'Servis avta', cat: 'prevoz', stems: ['servis', 'car service', 'mechanic'] },
-  { label: 'Restavracija', cat: 'hrana', stems: ['restavr', 'restaur', 'gostiln', 'restoran'], full: 'restavracija' },
-  { label: 'Kava', cat: 'hrana', stems: ['kav', 'kafe', 'kafic', 'coffee', 'cappuccino', 'espresso', 'latte'] },
-  { label: 'Kosilo', cat: 'hrana', stems: ['kosil', 'rucak', 'rucka', 'lunch'], full: 'kosilo' },
-  { label: 'Večerja', cat: 'hrana', stems: ['vecerj', 'vecera', 'dinner', 'supper'], full: 'vecerja' },
-  { label: 'Zajtrk', cat: 'hrana', stems: ['zajtrk', 'dorucak', 'breakfast'], full: 'zajtrk' },
-  { label: 'Malica', cat: 'hrana', stems: ['malic'], full: 'malica' },
-  { label: 'Pica', cat: 'hrana', stems: ['pica', 'pico', 'pizz'] },
-  { label: 'Burek', cat: 'hrana', stems: ['burek'] },
+  { label: 'Restavracija', cat: 'restavracije', stems: ['restavr', 'restaur', 'gostiln', 'restoran'], full: 'restavracija' },
+  { label: 'Kava', cat: 'kava', stems: ['kav', 'kafe', 'kafic', 'coffee', 'cappuccino', 'espresso', 'latte'] },
+  { label: 'Kosilo', cat: 'restavracije', stems: ['kosil', 'rucak', 'rucka', 'lunch'], full: 'kosilo' },
+  { label: 'Večerja', cat: 'restavracije', stems: ['vecerj', 'vecera', 'dinner', 'supper'], full: 'vecerja' },
+  { label: 'Zajtrk', cat: 'restavracije', stems: ['zajtrk', 'dorucak', 'breakfast'], full: 'zajtrk' },
+  { label: 'Malica', cat: 'restavracije', stems: ['malic'], full: 'malica' },
+  { label: 'Pica', cat: 'restavracije', stems: ['pica', 'pico', 'pizz'] },
+  { label: 'Burek', cat: 'restavracije', stems: ['burek'] },
   { label: 'Pekarna', cat: 'hrana', stems: ['pekarn', 'kruh', 'bakery', 'bread'], full: 'pekarna' },
   { label: 'Hrana', cat: 'hrana', stems: ['hran', 'namirnic', 'trgovin', 'nakup', 'food', 'grocer', 'supermarket', 'shopping', 'snack'], weak: true },
-  { label: 'Gorivo', cat: 'prevoz', stems: ['tankal', 'natankal', 'natocil', 'tocil', 'filled up', 'refuel'], words: ['tank'], full: 'tankal', weak: true },
-  { label: 'Pijača', cat: 'prosti_cas', stems: ['pijac', 'pice', 'pivo', 'piva', 'vino', 'drink', 'beer', 'cocktail'], words: ['wine'], full: 'pijaca' },
+  { label: 'Gorivo', cat: 'gorivo', stems: ['tankal', 'natankal', 'natocil', 'tocil', 'filled up', 'refuel'], words: ['tank'], full: 'tankal', weak: true },
+  { label: 'Pijača', cat: 'kava', stems: ['pijac', 'pice', 'pivo', 'piva', 'vino', 'drink', 'beer', 'cocktail'], words: ['wine'], full: 'pijaca' },
   { label: 'Kino', cat: 'prosti_cas', stems: ['kino', 'cinema', 'movie'] },
   { label: 'Koncert', cat: 'prosti_cas', stems: ['koncert', 'concert'], full: 'koncert' },
   { label: 'Fitnes', cat: 'prosti_cas', stems: ['fitnes', 'fitness', 'teretan'], words: ['gym'], full: 'fitnes' },

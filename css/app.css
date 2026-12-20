@@ -264,3 +264,26 @@ details.raw pre { white-space: pre-wrap; font-size: 12px; background: var(--card
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+
+/* Hitri vnos: mreža kategorij */
+.quick-head { display: flex; justify-content: space-between; align-items: baseline; }
+.tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px 6px; }
+.tile {
+  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 2px;
+  background: none; border: 0; color: var(--green-900); font: inherit; font-size: 11.5px; font-weight: 600;
+  line-height: 1.15; text-align: center; border-radius: 16px; -webkit-tap-highlight-color: transparent;
+}
+.tile .ic {
+  width: 52px; height: 52px; border-radius: 18px; background: var(--green-100); color: var(--green-700);
+  display: grid; place-items: center; transition: transform .1s;
+}
+.tile .ic svg { width: 26px; height: 26px; }
+.tile:active .ic { transform: scale(.92); background: var(--green-200); }
+.sheet .tiles { gap: 14px 6px; margin: 4px 0 8px; }
+.quick-cat { display: flex; align-items: center; gap: 12px; margin: 2px 0 14px; }
+.quick-cat .ic { width: 48px; height: 48px; border-radius: 16px; background: var(--green-100); color: var(--green-700); display: grid; place-items: center; }
+.quick-cat strong { font-size: 18px; color: var(--green-900); }
+.quick-cat .link-btn { margin-left: auto; }
+.input-amount.huge { font-size: 34px; font-weight: 800; padding: 14px 16px; }
+.chips.sm .chip { padding: 6px 12px; font-size: 14px; }
+@media (max-width: 350px) { .tile .ic { width: 46px; height: 46px; } .tile { font-size: 10.5px; } }

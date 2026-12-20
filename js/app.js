@@ -116,10 +116,17 @@ function expenseRow(e) {
       <span class="ic">${icon(cat.icon)}</span>
       <span class="txt">
         <div class="t1">${esc(title)}</div>
-        <div class="t2">${esc(cat.label)} · ${esc(formatDateShort(e.date))}${e.items?.length ? ` · ${e.items.length} postavk` : ''}</div>
+        <div class="t2">${title === cat.label ? '' : `${esc(cat.label)} · `}${esc(formatDateShort(e.date))}${e.items?.length ? ` · ${e.items.length} postavk` : ''}</div>
       </span>
       <span class="amt num">${formatEUR(e.amountCents)}</span>
     </button>`;
+}
+
+function categoryTiles() {
+  return `<div class="tiles">${CATEGORIES.map((c) => `
+    <button class="tile" type="button" data-action="quick-cat" data-cat="${c.id}">
+      <span class="ic">${icon(c.icon)}</span><span>${esc(c.label)}</span>
+    </button>`).join('')}</div>`;
 }
 
 function categoryBars(byCategory) {
@@ -161,6 +168,11 @@ async function renderOverview() {
     </section>
 
     <section class="card">
+      <div class="quick-head"><h2>Dodaj strošek</h2><span class="small muted">izberi kategorijo</span></div>
+      ${categoryTiles()}
+    </section>
+
+    <section class="card">
       <h2>Poraba po kategorijah</h2>
       ${categoryBars(s.byCategory)}
     </section>
@@ -170,12 +182,12 @@ async function renderOverview() {
     ? `<div class="list">${recent.map(expenseRow).join('')}</div>`
     : '<div class="list"><div class="empty" style="padding:14px 0">Še ni stroškov. Dodaj prvega z gumbom spodaj.</div></div>'}
     <div style="display:flex;justify-content:space-between;margin-top:6px">
-      <button class="link-btn" data-action="add-manual">+ Dodaj ročno</button>
+      <button class="link-btn" data-action="voice">${icon('mic')} Povej strošek</button>
       ${s.expenses.length > 5 ? '<a class="link-btn" href="#/stroski" style="text-decoration:none">Vsi stroški →</a>' : ''}
     </div>
 
     <div class="actions">
-      <button class="btn btn-primary" data-action="voice">${icon('mic')}Povej strošek</button>
+      <button class="btn btn-primary" data-action="quick-add">${icon('plus')}Dodaj strošek</button>
       <button class="btn btn-outline" data-action="receipt">${icon('camera')}Slikaj račun</button>
     </div>`;
 }
@@ -220,7 +232,15 @@ async function renderExpenses() {
     : '<div class="card"><div class="empty">V tem mesecu ni stroškov.</div></div>'}
 
     <h2 class="section-title">Primerjava mesecev</h2>
-    ${renderComparison(months, s)}`;
+    ${renderComparison(months, s)}
+
+    ${months.some((m) => m.count > 0) ? `
+    <h2 class="section-title">Brisanje</h2>
+    <section class="card" style="margin-top:0;display:grid;gap:10px">
+      ${s.expenses.length ? `<button class="btn btn-soft btn-block" data-action="delete-month">${icon('trash')}Izbriši vse stroške v mesecu ${esc(formatMonth(state.month).toLowerCase())}</button>` : ''}
+      <button class="btn btn-danger btn-block" data-action="delete-all-expenses">${icon('trash')}Izbriši vse stroške (vsi meseci)</button>
+      <p class="small muted" style="margin:0">Budget in nastavitve ostanejo. Priporočamo, da prej v nastavitvah izvoziš varnostno kopijo.</p>
+    </section>` : ''}`;
 }
 
 function renderComparison(months, current) {
@@ -332,7 +352,7 @@ async function renderSettings() {
       <p><strong>Računi (OCR):</strong> besedilo se prebere lokalno v brskalniku (Tesseract.js). Fotografija ne zapusti naprave in se po obdelavi zavrže – shrani se samo potrjen strošek in postavke.</p>
       <p><strong>Govor (lokalni model):</strong> zvok se prepozna na telefonu z modelom Whisper, prilagojenim za slovenščino. Zvok ne zapusti naprave in se po prepoznavi zavrže.</p>
       <p><strong>Govor (prepoznava brskalnika):</strong> če jo izbereš, zvok obdela Apple na svojih strežnikih (brezplačno).</p>
-      <p class="small muted">MyFinance 0.2 · prva faza</p>
+      <p class="small muted">MyFinance 0.3 · prva faza</p>
     </section>`;
 
   $('#budget-form').addEventListener('submit', async (e) => {
@@ -444,6 +464,81 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !sheet.h
 const sheetHead = (title) => `
   <div class="sheet-head"><h2 id="sheet-title">${esc(title)}</h2>
   <button class="icon-btn" data-action="close-sheet" aria-label="Zapri">${icon('x')}</button></div>`;
+
+// ====================== Hitri vnos (kategorija → znesek) ======================
+
+function openQuickAdd() {
+  openSheet(`${sheetHead('Dodaj strošek')}
+    <p class="small muted" style="margin:0 0 10px">Izberi kategorijo, nato vpiši znesek.</p>
+    ${categoryTiles()}
+    <div style="display:flex;justify-content:space-between;margin-top:8px">
+      <button class="link-btn" data-action="voice">${icon('mic')} Povej strošek</button>
+      <button class="link-btn" data-action="add-manual">Podroben vnos</button>
+    </div>`);
+}
+
+/** Odpre vnos zneska za kategorijo. Klicati sinhrono iz klika, da iOS odpre tipkovnico. */
+function openQuickAmount(catId) {
+  const cat = getCategory(catId);
+  const today = toISODate(new Date());
+  const yesterday = toISODate(new Date(Date.now() - 864e5));
+  const startDate = defaultDateForMonth();
+  openSheet(`${sheetHead('Nov strošek')}
+    <form id="quick-form" novalidate>
+      <div class="quick-cat">
+        <span class="ic">${icon(cat.icon)}</span><strong>${esc(cat.label)}</strong>
+        <button type="button" class="link-btn" data-q="change">Spremeni</button>
+      </div>
+      <label class="field"><span>Znesek</span>
+        <div class="amount-wrap"><input class="input input-amount huge num" name="amount" inputmode="decimal" placeholder="0,00" autocomplete="off" enterkeyhint="done"></div>
+      </label>
+      <label class="field"><span>Opis (neobvezno)</span>
+        <input class="input" name="description" placeholder="${esc(cat.label)}" autocomplete="off" enterkeyhint="done">
+      </label>
+      <div class="field"><span>Datum</span>
+        <div class="chips sm" id="q-dates">
+          <button type="button" class="chip" data-date="${today}" aria-pressed="${startDate === today}">Danes</button>
+          <button type="button" class="chip" data-date="${yesterday}" aria-pressed="${startDate === yesterday}">Včeraj</button>
+          <input class="input" type="date" name="date" value="${esc(startDate)}" max="${today}" style="flex:1;min-width:140px;min-height:36px;padding:4px 10px">
+        </div>
+      </div>
+      <div id="quick-err"></div>
+      <div class="sheet-foot"><button class="btn btn-primary btn-block" type="submit">Shrani</button></div>
+    </form>`, (root) => {
+    const form = $('#quick-form', root);
+    // Sinhrono znotraj klika – Safari na iPhonu sicer ne pokaže tipkovnice.
+    form.amount.focus();
+    const syncChips = () => root.querySelectorAll('[data-date]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.date === form.date.value)));
+    form.date.addEventListener('change', syncChips);
+    root.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-date]');
+      if (chip) { form.date.value = chip.dataset.date; syncChips(); return; }
+      if (e.target.closest('[data-q="change"]')) openQuickAdd();
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const amountCents = parseAmountToCents(form.amount.value);
+      if (!amountCents || amountCents <= 0) {
+        $('#quick-err', root).innerHTML = '<div class="notice err">Vpiši znesek, večji od 0.</div>';
+        form.amount.focus();
+        return;
+      }
+      const date = form.date.value || today;
+      try {
+        await store.addExpense({
+          amountCents, description: form.description.value.trim(), merchant: '', date, category: cat.id, items: [], source: 'manual',
+        });
+      } catch (err) {
+        $('#quick-err', root).innerHTML = `<div class="notice err">${esc(err.message)}</div>`;
+        return;
+      }
+      closeSheet();
+      state.month = monthKey(date);
+      toast(`Shranjeno: ${cat.label} ${formatEUR(amountCents)}`);
+      render();
+    });
+  });
+}
 
 // ====================== Glasovni vnos ======================
 
@@ -918,6 +1013,22 @@ document.addEventListener('click', async (e) => {
     case 'prev-month': state.month = addMonths(state.month, -1); render(); break;
     case 'next-month': if (state.month < CURRENT_MONTH()) { state.month = addMonths(state.month, 1); render(); } break;
     case 'voice': openVoice(); break;
+    case 'quick-add': openQuickAdd(); break;
+    case 'quick-cat': openQuickAmount(el.dataset.cat); break;
+    case 'delete-month':
+      if (confirm(`Izbrisati vse stroške v mesecu ${formatMonth(state.month).toLowerCase()}? Budget ostane.`)) {
+        const n = await store.deleteExpenses(state.month);
+        toast(`Izbrisanih stroškov: ${n}`);
+        render();
+      }
+      break;
+    case 'delete-all-expenses':
+      if (confirm('Izbrisati VSE stroške v vseh mesecih? Budget ostane. Tega ni mogoče razveljaviti.')) {
+        const n = await store.deleteExpenses(null);
+        toast(`Izbrisanih stroškov: ${n}`);
+        render();
+      }
+      break;
     case 'receipt': openReceiptChoice(); break;
     case 'pick-camera': $('#file-camera').click(); break;
     case 'pick-library': $('#file-library').click(); break;
@@ -964,16 +1075,6 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.addEventListener('controllerchange', ensureIsolated);
 }
 
-/** Govorni model naloži v ozadju že ob zagonu, da je prepoznava takoj hitra. */
-async function preloadSpeechModel() {
-  try {
-    const { speechEngine, speechModel } = await store.getSettings();
-    if (speechEngine !== 'local' || !isLocalSpeechSupported()) return;
-    const key = SPEECH_MODELS[speechModel] ? speechModel : DEFAULT_SPEECH_MODEL;
-    if (await isModelDownloaded(key)) loadModel(key).catch(() => {});
-  } catch { /* ni pomembno */ }
-}
-
 // Ob vrnitvi v aplikacijo na nov mesec skoči na tekoči mesec
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && sheet.hidden) {
@@ -984,7 +1085,6 @@ document.addEventListener('visibilitychange', () => {
 });
 
 render().then(() => {
-  setTimeout(preloadSpeechModel, 800);
   // Po "Osveži in poskusi znova" takoj odpri okno za govor
   if (sessionStorage.getItem('myfinance-open-voice')) {
     sessionStorage.removeItem('myfinance-open-voice');

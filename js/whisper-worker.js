@@ -52,8 +52,6 @@ function load(model) {
     if (currentModel !== model) { await p.dispose?.().catch(() => {}); throw new Error('Model je bil zamenjan.'); }
     asr = p;
     postMessage({ type: 'ready', model, threads: THREADS });
-    // Ogrevanje: prvo izvajanje je počasnejše (rezervacija pomnilnika) – opravi ga zdaj na tišini.
-    warming = transcribePlain(p, new Float32Array(16000), MODELS[model]?.language).catch(() => {}).finally(() => { warming = null; });
     return p;
   })().catch((err) => {
     loading = null;
