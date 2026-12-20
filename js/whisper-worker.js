@@ -12,7 +12,9 @@ env.remoteHost = new URL('../models/', import.meta.url).href;
 env.remotePathTemplate = '{model}/';
 env.useBrowserCache = false; // predpomnjenje ureja service worker (sw.js)
 env.backends.onnx.wasm.wasmPaths = new URL('../vendor/transformers/', import.meta.url).href;
-env.backends.onnx.wasm.numThreads = 1; // GitHub Pages ne omogoča večnitnosti (crossOriginIsolated)
+// Večnitnost deluje le, če je stran "cross-origin isolated" (glave doda sw.js).
+const THREADS = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1)) : 1;
+env.backends.onnx.wasm.numThreads = THREADS;
 env.backends.onnx.wasm.proxy = false;
 
 // Navodilo (prompt) modelu poda besedišče stroškov, da ga lažje prepozna.
@@ -28,6 +30,7 @@ const MODELS = {
 let asr = null;
 let currentModel = null;
 let loading = null;
+let warming = null;
 
 function load(model) {
   if (asr && currentModel === model) return Promise.resolve(asr);
@@ -48,7 +51,9 @@ function load(model) {
     });
     if (currentModel !== model) { await p.dispose?.().catch(() => {}); throw new Error('Model je bil zamenjan.'); }
     asr = p;
-    postMessage({ type: 'ready', model });
+    postMessage({ type: 'ready', model, threads: THREADS });
+    // Ogrevanje: prvo izvajanje je počasnejše (rezervacija pomnilnika) – opravi ga zdaj na tišini.
+    warming = transcribePlain(p, new Float32Array(16000), MODELS[model]?.language).catch(() => {}).finally(() => { warming = null; });
     return p;
   })().catch((err) => {
     loading = null;
@@ -82,7 +87,7 @@ async function transcribeWithPrompt(p, audio) {
     gc.decoder_start_token_id, gc.lang_to_id['<|sl|>'], gc.task_to_id.transcribe, gc.no_timestamps_token_id,
   ];
   const { input_features } = await p.processor(audio);
-  const out = await p.model.generate({ inputs: input_features, decoder_input_ids: init, max_new_tokens: 96 });
+  const out = await p.model.generate({ inputs: input_features, decoder_input_ids: init, max_new_tokens: 64 });
   const ids = (out.tolist ? out.tolist()[0] : out[0]).map(Number);
   return p.tokenizer.decode(ids.slice(init.length), { skip_special_tokens: true }).trim();
 }
@@ -99,6 +104,7 @@ self.onmessage = async ({ data }) => {
       await load(data.model);
     } else if (data.type === 'transcribe') {
       const p = await load(data.model);
+      if (warming) await warming;
       const t0 = performance.now();
       let text = '';
       const cfg = MODELS[data.model] || {};
@@ -108,7 +114,7 @@ self.onmessage = async ({ data }) => {
       } else {
         text = await transcribePlain(p, data.audio, cfg.language);
       }
-      postMessage({ type: 'result', id: data.id, text, ms: Math.round(performance.now() - t0) });
+      postMessage({ type: 'result', id: data.id, text, ms: Math.round(performance.now() - t0), threads: THREADS });
     }
   } catch (err) {
     postMessage({ type: 'error', id: data.id, message: err?.message || String(err) });

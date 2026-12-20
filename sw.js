@@ -2,7 +2,7 @@
 // - Lupina aplikacije se predpomni ob namestitvi.
 // - OCR in govorne knjižnice (vendor/) ter govorni model (models/, ~105 MB) se predpomnijo ob prvi uporabi.
 // Ob spremembi datotek povečaj VERSION.
-const VERSION = 'v6';
+const VERSION = 'v7';
 const SHELL_CACHE = `myfinance-shell-${VERSION}`;
 const VENDOR_CACHE = 'myfinance-vendor-v2'; // tesseract 7 + transformers 4
 // Govorni modeli: vsak v svojem predpomnilniku "myfinance-models-<mapa>-v1"
@@ -37,6 +37,18 @@ const SHELL = [
   './icons/icon-512.png',
 ];
 
+// Glave za "cross-origin isolation": omogočijo SharedArrayBuffer in s tem večnitno
+// prepoznavo govora (WASM niti). GitHub Pages teh glav ne pošilja, zato jih doda SW.
+// Vsi viri aplikacije so z iste domene, zato require-corp ničesar ne blokira.
+function isolate(res) {
+  if (!res || res.status === 0 || res.type === 'opaque') return res;
+  const headers = new Headers(res.headers);
+  headers.set('Cross-Origin-Opener-Policy', 'same-origin');
+  headers.set('Cross-Origin-Embedder-Policy', 'require-corp');
+  headers.set('Cross-Origin-Resource-Policy', 'same-origin');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
@@ -61,10 +73,10 @@ self.addEventListener('fetch', (event) => {
     event.respondWith((async () => {
       const cache = await caches.open(modelCache || VENDOR_CACHE);
       const hit = await cache.match(req.url);
-      if (hit) return hit;
+      if (hit) return isolate(hit);
       const res = await fetch(req);
       if (res.ok) event.waitUntil(cache.put(req.url, res.clone()).catch(() => {}));
-      return res;
+      return isolate(res);
     })());
     return;
   }
@@ -74,11 +86,11 @@ self.addEventListener('fetch', (event) => {
     try {
       const res = await fetch(req);
       if (res.ok) (await caches.open(SHELL_CACHE)).put(req, res.clone());
-      return res;
+      return isolate(res);
     } catch {
       const hit = await caches.match(req, { ignoreSearch: true });
-      if (hit) return hit;
-      if (req.mode === 'navigate') return caches.match('./index.html');
+      if (hit) return isolate(hit);
+      if (req.mode === 'navigate') return isolate(await caches.match('./index.html'));
       throw new Error('offline');
     }
   })());

@@ -355,6 +355,9 @@ async function renderSettings() {
     box.textContent = has
       ? `Model je shranjen na napravi (~${SPEECH_MODELS[key].sizeMB} MB). Prepoznava poteka brez interneta, zvok ne zapusti telefona.`
       : `Model še ni prenesen. Prenese se ob prvi uporabi gumba »Povej strošek« (~${SPEECH_MODELS[key].sizeMB} MB).`;
+    box.textContent += window.crossOriginIsolated
+      ? ' Hitra prepoznava (več jeder): vklopljena.'
+      : ' Hitra prepoznava (več jeder): ni na voljo – zapri in ponovno odpri aplikacijo.';
     $('#model-delete').hidden = !has;
   };
   refreshModelState();
@@ -557,6 +560,7 @@ async function openVoiceLocal() {
       mic.classList.add('listening');
       status.textContent = 'Govori … (ko končaš, se snemanje ustavi samo)';
       rec = startRecording({
+        silenceMs: 1000,
         onLevel: (l) => { mic.style.transform = `scale(${1 + l * 0.12})`; },
         onSpeech: () => { status.textContent = 'Poslušam … (tapni za konec)'; },
       });
@@ -566,8 +570,12 @@ async function openVoiceLocal() {
         if (closed) return;
         busy = true;
         mic.disabled = true;
-        status.textContent = ready ? 'Prepoznavam …' : 'Pripravljam model in prepoznavam …';
-        const result = await transcribe(key, audio);
+        const label = ready ? 'Prepoznavam' : 'Pripravljam model in prepoznavam';
+        const t0 = Date.now();
+        status.textContent = `${label} …`;
+        const tick = setInterval(() => { status.textContent = `${label} … ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
+        let result;
+        try { result = await transcribe(key, audio); } finally { clearInterval(tick); }
         if (closed) return;
         text.value = result;
         if (!result) {
@@ -944,6 +952,26 @@ function defaultDateForMonth() {
 
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('sw.js').catch((err) => console.warn('SW ni registriran:', err));
+  // Večnitna prepoznava govora potrebuje "cross-origin isolation" (glave doda sw.js).
+  // Ko SW prvič prevzame stran, jo enkrat osvežimo, da glave začnejo veljati.
+  const ensureIsolated = () => {
+    if (window.crossOriginIsolated || !navigator.serviceWorker.controller) return;
+    if (sessionStorage.getItem('myfinance-coi-reload') || !sheet.hidden) return;
+    sessionStorage.setItem('myfinance-coi-reload', '1');
+    location.reload();
+  };
+  navigator.serviceWorker.ready.then(ensureIsolated);
+  navigator.serviceWorker.addEventListener('controllerchange', ensureIsolated);
+}
+
+/** Govorni model naloži v ozadju že ob zagonu, da je prepoznava takoj hitra. */
+async function preloadSpeechModel() {
+  try {
+    const { speechEngine, speechModel } = await store.getSettings();
+    if (speechEngine !== 'local' || !isLocalSpeechSupported()) return;
+    const key = SPEECH_MODELS[speechModel] ? speechModel : DEFAULT_SPEECH_MODEL;
+    if (await isModelDownloaded(key)) loadModel(key).catch(() => {});
+  } catch { /* ni pomembno */ }
 }
 
 // Ob vrnitvi v aplikacijo na nov mesec skoči na tekoči mesec
@@ -956,6 +984,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 render().then(() => {
+  setTimeout(preloadSpeechModel, 800);
   // Po "Osveži in poskusi znova" takoj odpri okno za govor
   if (sessionStorage.getItem('myfinance-open-voice')) {
     sessionStorage.removeItem('myfinance-open-voice');

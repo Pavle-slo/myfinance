@@ -85,7 +85,10 @@ function getWorker() {
       const p = pending.get(data.id);
       if (!p) return;
       pending.delete(data.id);
-      if (data.type === 'result') p.resolve(data.text);
+      if (data.type === 'result') {
+        console.info(`Prepoznava govora: ${data.ms} ms, niti: ${data.threads}`);
+        p.resolve(data.text);
+      }
       else p.reject(new Error(data.message));
     }
   };
