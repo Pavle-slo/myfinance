@@ -459,12 +459,18 @@ async function openVoice() {
             const canTryHr = (code === 'service-not-allowed' || code === 'language-not-supported') && langSel.value !== 'hr-HR';
             err.innerHTML = `<div class="notice err">${esc(m)}
               ${canTryHr ? '<div style="margin-top:10px"><button type="button" class="btn btn-soft btn-block" id="try-hr">Poskusi s hrvaščino</button></div>' : ''}
+              <div style="margin-top:10px"><button type="button" class="btn btn-primary btn-block" id="reload-voice">Osveži in poskusi znova</button></div>
               <div style="margin-top:8px"><button type="button" class="btn btn-soft btn-block" id="use-kbd">${icon('keyboard')}Uporabi narekovanje na tipkovnici</button></div></div>`;
             $('#try-hr', err)?.addEventListener('click', () => {
               langSel.value = 'hr-HR';
               store.setMeta('speechLang', 'hr-HR');
               err.innerHTML = '';
               mic.click();
+            });
+            $('#reload-voice', err)?.addEventListener('click', () => {
+              // Safari na iOS pogosto dovoli prepoznavo le enkrat na nalaganje strani
+              sessionStorage.setItem('myfinance-open-voice', '1');
+              location.reload();
             });
             $('#use-kbd', err)?.addEventListener('click', () => {
               err.innerHTML = '<div class="notice info">Na tipkovnici tapni 🎤, povej strošek in nato tapni Nadaljuj.</div>';
@@ -754,7 +760,13 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-render().catch((err) => {
+render().then(() => {
+  // Po "Osveži in poskusi znova" takoj odpri okno za govor
+  if (sessionStorage.getItem('myfinance-open-voice')) {
+    sessionStorage.removeItem('myfinance-open-voice');
+    openVoice();
+  }
+}).catch((err) => {
   console.error(err);
   view.innerHTML = `<div class="notice err">Aplikacije ni bilo mogoče zagnati: ${esc(err.message)}<br>Če uporabljaš zasebno brskanje, ga izklopi (IndexedDB je lahko onemogočen).</div>`;
 });

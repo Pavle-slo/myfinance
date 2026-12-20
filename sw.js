@@ -2,7 +2,7 @@
 // - Lupina aplikacije se predpomni ob namestitvi.
 // - OCR datoteke (vendor/) se predpomnijo ob prvi uporabi (so velike, ~5 MB).
 // Ob spremembi datotek povečaj VERSION.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const SHELL_CACHE = `myfinance-shell-${VERSION}`;
 const VENDOR_CACHE = 'myfinance-vendor-tesseract7';
 
