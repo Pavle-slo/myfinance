@@ -1,10 +1,12 @@
 // Service worker: aplikacija deluje brez povezave.
 // - Lupina aplikacije se predpomni ob namestitvi.
-// - OCR datoteke (vendor/) se predpomnijo ob prvi uporabi (so velike, ~5 MB).
+// - OCR in govorne knjižnice (vendor/) ter govorni model (models/, ~105 MB) se predpomnijo ob prvi uporabi.
 // Ob spremembi datotek povečaj VERSION.
-const VERSION = 'v3';
+const VERSION = 'v4';
 const SHELL_CACHE = `myfinance-shell-${VERSION}`;
-const VENDOR_CACHE = 'myfinance-vendor-tesseract7';
+const VENDOR_CACHE = 'myfinance-vendor-v2'; // tesseract 7 + transformers 4
+// Mora se ujemati z MODEL_CACHE v js/local-speech.js
+const MODEL_CACHE = 'myfinance-models-whisper-base-sl-v1';
 
 const SHELL = [
   './',
@@ -21,6 +23,10 @@ const SHELL = [
   './js/store.js',
   './js/speech.js',
   './js/ocr.js',
+  './js/numberwords.js',
+  './js/recorder.js',
+  './js/local-speech.js',
+  './js/whisper-worker.js',
   './icons/icon.svg',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
@@ -34,7 +40,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k !== SHELL_CACHE && k !== VENDOR_CACHE).map((k) => caches.delete(k)));
+    await Promise.all(keys.filter((k) => k !== SHELL_CACHE && k !== VENDOR_CACHE && k !== MODEL_CACHE).map((k) => caches.delete(k)));
     await self.clients.claim();
   })());
 });
@@ -45,14 +51,15 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // OCR knjižnica: cache-first, ob prvi uporabi shrani
-  if (url.pathname.includes('/vendor/')) {
+  // OCR/govorne knjižnice in govorni model: cache-first, ob prvi uporabi shrani
+  const isModel = url.pathname.includes('/models/');
+  if (url.pathname.includes('/vendor/') || isModel) {
     event.respondWith((async () => {
-      const cache = await caches.open(VENDOR_CACHE);
-      const hit = await cache.match(req);
+      const cache = await caches.open(isModel ? MODEL_CACHE : VENDOR_CACHE);
+      const hit = await cache.match(req.url);
       if (hit) return hit;
       const res = await fetch(req);
-      if (res.ok) cache.put(req, res.clone());
+      if (res.ok) event.waitUntil(cache.put(req.url, res.clone()).catch(() => {}));
       return res;
     })());
     return;

@@ -7,3 +7,4 @@
 - Ob spremembi datotek lupine povečaj `VERSION` v `sw.js` in posodobi seznam `SHELL`.
 - Logika brez DOM-a (`format`, `parser`, `receipt`, `categories`) mora imeti teste: `npm test`.
 - Prva faza namerno ne vključuje N26 in bančnih povezav.
+- Govorni model v `models/whisper-base-sl/` je pretvorjen iz PyTorch (postopek v README mape). Transformers.js nalaga model s strežnika aplikacije (`env.remoteHost`), nikoli s Hugging Face.

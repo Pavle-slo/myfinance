@@ -1,7 +1,7 @@
 // Seznam pogostih trgovcev (SLO / BiH / HR) za prepoznavo v govoru in na računih.
 // "match" so normalizirani (brez šumnikov) začetki besed; "name" je lep zapis.
 export const MERCHANTS = [
-  { name: 'Mercator', match: ['mercator'] },
+  { name: 'Mercator', match: ['mercator', 'merkator'] },
   { name: 'Eurospar', match: ['eurospar'] },
   { name: 'Interspar', match: ['interspar'] },
   { name: 'Spar', match: ['spar'] },

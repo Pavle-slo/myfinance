@@ -9,6 +9,10 @@ import { requestPersistence } from './db.js';
 import { parseSpokenExpense } from './parser.js';
 import { parseReceiptText } from './receipt.js';
 import { SPEECH_LANGS, isSpeechSupported, speechUnsupportedReason, startListening } from './speech.js';
+import { startRecording, isRecordingSupported } from './recorder.js';
+import {
+  isLocalSpeechSupported, isModelDownloaded, loadModel, transcribe, deleteModel, MODEL_SIZE_MB,
+} from './local-speech.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const view = $('#view');
@@ -285,14 +289,26 @@ async function renderSettings() {
 
     <section class="card">
       <h2>Glasovni vnos</h2>
-      <label class="field" style="margin-top:0"><span>Jezik prepoznave govora</span>
-        <select class="select" id="speech-lang">
-          ${SPEECH_LANGS.map((l) => `<option value="${l.code}" ${l.code === settings.speechLang ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}
+      <label class="field" style="margin-top:0"><span>Način prepoznave</span>
+        <select class="select" id="speech-engine">
+          <option value="local" ${settings.speechEngine === 'local' ? 'selected' : ''}>Lokalni model na telefonu (slovenščina)</option>
+          <option value="browser" ${settings.speechEngine === 'browser' ? 'selected' : ''}>Prepoznava brskalnika (Safari / Apple)</option>
         </select>
       </label>
-      <div class="notice ${isSpeechSupported() ? 'info' : 'warn'}">${isSpeechSupported()
-    ? 'Prepoznavanje govora je v tem brskalniku na voljo.'
+      <div id="engine-local" ${settings.speechEngine === 'local' ? '' : 'hidden'}>
+        <div class="notice info" id="model-state">Preverjam govorni model …</div>
+        <div class="stack" style="margin-top:10px"><button class="btn btn-soft btn-block" id="model-delete" hidden>${icon('trash')}Izbriši govorni model (sprosti ~${MODEL_SIZE_MB} MB)</button></div>
+      </div>
+      <div id="engine-browser" ${settings.speechEngine === 'browser' ? '' : 'hidden'}>
+        <label class="field"><span>Jezik prepoznave govora</span>
+          <select class="select" id="speech-lang">
+            ${SPEECH_LANGS.map((l) => `<option value="${l.code}" ${l.code === settings.speechLang ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}
+          </select>
+        </label>
+        <div class="notice ${isSpeechSupported() ? 'info' : 'warn'}">${isSpeechSupported()
+    ? 'Na iPhonu Safari prepoznavo pogosto dovoli le enkrat, dokler ga ne zapreš. Zvok obdela Apple.'
     : `${esc(speechUnsupportedReason())} Uporabiš lahko narekovanje na tipkovnici iPhona.`}</div>
+      </div>
     </section>
 
     <section class="card">
@@ -309,8 +325,9 @@ async function renderSettings() {
       <h2>Zasebnost</h2>
       <p><strong>Shranjevanje:</strong> vsi stroški in budget so shranjeni samo lokalno v tej napravi (IndexedDB). Ni sinhronizacije, ni povezave z banko.</p>
       <p><strong>Računi (OCR):</strong> besedilo se prebere lokalno v brskalniku (Tesseract.js). Fotografija ne zapusti naprave in se po obdelavi zavrže – shrani se samo potrjen strošek in postavke.</p>
-      <p><strong>Govor:</strong> uporablja vgrajeno prepoznavo govora brskalnika. V Safariju to izvaja Apple in zvok lahko obdela na svojih strežnikih (brezplačno). Aplikacija zvoka ne shranjuje.</p>
-      <p class="small muted">MyFinance 0.1 · prva faza</p>
+      <p><strong>Govor (lokalni model):</strong> zvok se prepozna na telefonu z modelom Whisper, prilagojenim za slovenščino. Zvok ne zapusti naprave in se po prepoznavi zavrže.</p>
+      <p><strong>Govor (prepoznava brskalnika):</strong> če jo izbereš, zvok obdela Apple na svojih strežnikih (brezplačno).</p>
+      <p class="small muted">MyFinance 0.2 · prva faza</p>
     </section>`;
 
   $('#budget-form').addEventListener('submit', async (e) => {
@@ -319,6 +336,33 @@ async function renderSettings() {
     if (!cents || cents <= 0) { toast('Vpiši veljaven znesek.'); return; }
     await store.setBudget(cents, CURRENT_MONTH());
     toast('Budget shranjen.');
+  });
+  const refreshModelState = async () => {
+    const box = $('#model-state');
+    if (!box) return;
+    if (!isLocalSpeechSupported() || !isRecordingSupported()) {
+      box.className = 'notice warn';
+      box.textContent = 'Ta brskalnik ne podpira lokalnega modela (potreben je HTTPS, mikrofon in WebAssembly).';
+      return;
+    }
+    const has = await isModelDownloaded();
+    box.textContent = has
+      ? `Govorni model je shranjen na napravi (~${MODEL_SIZE_MB} MB). Prepoznava poteka brez interneta, zvok ne zapusti telefona.`
+      : `Model še ni prenesen. Prenese se ob prvi uporabi gumba »Povej strošek« (~${MODEL_SIZE_MB} MB).`;
+    $('#model-delete').hidden = !has;
+  };
+  refreshModelState();
+  $('#speech-engine').addEventListener('change', async (e) => {
+    await store.setMeta('speechEngine', e.target.value);
+    $('#engine-local').hidden = e.target.value !== 'local';
+    $('#engine-browser').hidden = e.target.value !== 'browser';
+    toast('Način prepoznave shranjen.');
+  });
+  $('#model-delete').addEventListener('click', async () => {
+    if (!confirm('Izbrisati govorni model z naprave? Ob naslednji uporabi se bo prenesel znova.')) return;
+    await deleteModel();
+    toast('Govorni model izbrisan.');
+    refreshModelState();
   });
   $('#speech-lang').addEventListener('change', async (e) => {
     await store.setMeta('speechLang', e.target.value);
@@ -390,6 +434,154 @@ const sheetHead = (title) => `
 // ====================== Glasovni vnos ======================
 
 async function openVoice() {
+  const { speechEngine } = await store.getSettings();
+  if (speechEngine === 'local' && isLocalSpeechSupported() && isRecordingSupported()) return openVoiceLocal();
+  return openVoiceBrowser();
+}
+
+function proceedVoice(value, errEl) {
+  if (!value) { errEl.innerHTML = '<div class="notice warn">Najprej povej ali vpiši strošek.</div>'; return; }
+  const parsed = parseSpokenExpense(value, new Date());
+  openReview({
+    amountCents: parsed.amountCents,
+    description: parsed.description,
+    merchant: parsed.merchant,
+    date: parsed.date,
+    category: parsed.category,
+    items: [],
+    source: 'voice',
+  }, { warnings: parsed.warnings, transcript: value });
+}
+
+const mb = (bytes) => (bytes / 1e6).toFixed(0);
+
+/** Glasovni vnos z lokalnim modelom Whisper (slovenščina) – zvok ne zapusti naprave. */
+async function openVoiceLocal() {
+  const downloaded = await isModelDownloaded();
+  openSheet(`
+    ${sheetHead('Povej strošek')}
+    <div id="model-dl" ${downloaded ? 'hidden' : ''}>
+      <div class="notice info">Za glasovni vnos se mora <strong>enkrat</strong> prenesti slovenski govorni model (~${MODEL_SIZE_MB} MB, priporočam Wi-Fi).
+        Prepoznava nato poteka samo na telefonu – zvok ne zapusti naprave.</div>
+      <div class="sheet-foot"><button class="btn btn-primary btn-block" id="dl-btn">Prenesi govorni model</button></div>
+      <div id="dl-prog" hidden><div class="ocr-progress"><span id="dl-bar"></span></div><div class="mic-status" id="dl-status"></div></div>
+    </div>
+    <div id="mic-wrap" ${downloaded ? '' : 'hidden'}>
+      <button class="mic-big" id="mic" aria-label="Začni snemati">${icon('mic')}</button>
+      <div class="mic-status" id="mic-status">Pripravljam govorni model …</div>
+    </div>
+    <label class="field"><span>Prepoznano besedilo (lahko ga popraviš ali natipkaš)</span>
+      <textarea class="textarea" id="voice-text" placeholder="npr. V Mercatorju sem porabil 42 evrov za hrano."></textarea>
+    </label>
+    <div id="voice-err"></div>
+    <p class="examples">Primeri: »Za bencin sem dal 65 evrov.« · »Včeraj sem plačal 18 evrov za kosilo.« · »V lekarni 12 evrov in 50 centov.«</p>
+    <div class="sheet-foot">
+      <button class="btn btn-primary btn-block" id="voice-next">Nadaljuj</button>
+    </div>`, (root) => {
+    const text = $('#voice-text', root);
+    const err = $('#voice-err', root);
+    const mic = $('#mic', root);
+    const status = $('#mic-status', root);
+    let rec = null;
+    let closed = false;
+    let ready = false;
+    let busy = false;
+
+    $('#voice-next', root).addEventListener('click', () => proceedVoice(text.value.trim(), err));
+
+    const showError = (message) => {
+      err.innerHTML = `<div class="notice err">${esc(message)}</div>`;
+    };
+
+    const warm = () => loadModel().then(() => {
+      ready = true;
+      if (!closed && !rec && !busy) status.textContent = 'Tapni mikrofon in povej strošek.';
+    }).catch((e) => {
+      if (!closed) { status.textContent = ''; showError(`Govornega modela ni bilo mogoče naložiti: ${e.message}`); }
+    });
+
+    if (downloaded) warm();
+
+    $('#dl-btn', root).addEventListener('click', (e) => {
+      e.currentTarget.disabled = true;
+      $('#dl-prog', root).hidden = false;
+      const bar = $('#dl-bar', root);
+      const st = $('#dl-status', root);
+      st.textContent = 'Začenjam prenos …';
+      const expected = MODEL_SIZE_MB * 1e6;
+      loadModel(({ loaded, total }) => {
+        if (closed || loaded == null) return;
+        const denom = Math.max(total || 0, expected);
+        bar.style.width = `${Math.min(100, (loaded / denom) * 100)}%`;
+        st.textContent = loaded >= denom * 0.99 ? 'Pripravljam model …' : `Prenašam: ${mb(loaded)} / ${mb(denom)} MB`;
+      }).then(() => {
+        ready = true;
+        if (closed) return;
+        $('#model-dl', root).hidden = true;
+        $('#mic-wrap', root).hidden = false;
+        status.textContent = 'Model je pripravljen. Tapni mikrofon in povej strošek.';
+        toast('Govorni model je shranjen na napravi.');
+      }).catch((ex) => {
+        if (closed) return;
+        $('#dl-btn', root).disabled = false;
+        st.textContent = '';
+        showError(`Prenos ni uspel: ${ex.message}. Preveri povezavo in poskusi znova.`);
+      });
+    });
+
+    const resetMic = () => {
+      mic.classList.remove('listening');
+      mic.style.transform = '';
+    };
+
+    mic.addEventListener('click', () => {
+      if (busy) return;
+      if (rec) { rec.stop(); return; }
+      err.innerHTML = '';
+      mic.classList.add('listening');
+      status.textContent = 'Govori … (ko končaš, se snemanje ustavi samo)';
+      rec = startRecording({
+        onLevel: (l) => { mic.style.transform = `scale(${1 + l * 0.12})`; },
+        onSpeech: () => { status.textContent = 'Poslušam … (tapni za konec)'; },
+      });
+      rec.done.then(async (audio) => {
+        rec = null;
+        resetMic();
+        if (closed) return;
+        busy = true;
+        mic.disabled = true;
+        status.textContent = ready ? 'Prepoznavam …' : 'Pripravljam model in prepoznavam …';
+        const result = await transcribe(audio);
+        if (closed) return;
+        text.value = result;
+        if (!result) {
+          status.textContent = 'Tapni mikrofon in poskusi znova.';
+          showError('Nisem razumel. Govori razločno in bližje telefonu.');
+          return;
+        }
+        status.textContent = 'Prepoznano.';
+        setTimeout(() => { if (!closed) proceedVoice(text.value.trim(), err); }, 300);
+      }).catch((e) => {
+        rec = null;
+        resetMic();
+        if (closed) return;
+        status.textContent = 'Tapni mikrofon in poskusi znova.';
+        showError(e.message);
+      }).finally(() => {
+        busy = false;
+        mic.disabled = false;
+      });
+    });
+
+    return () => {
+      closed = true;
+      rec?.stop();
+    };
+  });
+}
+
+/** Glasovni vnos s prepoznavo brskalnika (Safari/Apple). */
+async function openVoiceBrowser() {
   const { speechLang } = await store.getSettings();
   const supported = isSpeechSupported();
   openSheet(`
@@ -418,20 +610,7 @@ async function openVoice() {
 
     langSel.addEventListener('change', () => store.setMeta('speechLang', langSel.value));
 
-    const proceed = () => {
-      const value = text.value.trim();
-      if (!value) { err.innerHTML = '<div class="notice warn">Najprej povej ali vpiši strošek.</div>'; return; }
-      const parsed = parseSpokenExpense(value, new Date());
-      openReview({
-        amountCents: parsed.amountCents,
-        description: parsed.description,
-        merchant: parsed.merchant,
-        date: parsed.date,
-        category: parsed.category,
-        items: [],
-        source: 'voice',
-      }, { warnings: parsed.warnings, transcript: value });
-    };
+    const proceed = () => proceedVoice(text.value.trim(), err);
     $('#voice-next', root).addEventListener('click', proceed);
 
     const mic = $('#mic', root);

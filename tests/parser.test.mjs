@@ -88,3 +88,22 @@ test('kategorije', () => {
   assert.equal(guessCategory('najemnina za stanovanje').id, 'dom');
   assert.equal(guessCategory('nekaj čisto drugega').id, 'drugo');
 });
+
+test('števniki z besedo (lokalni govorni model)', () => {
+  const a = parseSpokenExpense('V Mercatorju sem porabil dvainštirideset evrov za hrano.', TODAY);
+  assert.equal(a.amountCents, 4200);
+  assert.equal(a.merchant, 'Mercator');
+  assert.equal(a.category, 'hrana');
+  assert.equal(parseSpokenExpense('z bencin sem dal petinšestdeset evrov.', TODAY).amountCents, 6500);
+  assert.equal(parseSpokenExpense('včeraj sem plačal osemnajst evrov za kosilo.', TODAY).amountCents, 1800);
+  assert.equal(parseSpokenExpense('v lekarni sem dal dvanajst evrov in petdeset centov.', TODAY).amountCents, 1250);
+  assert.equal(parseSpokenExpense('najemnina sedemsto petdeset evrov', TODAY).amountCents, 75000);
+  assert.equal(parseSpokenExpense('kava dva evra dvajset', TODAY).amountCents, 220);
+  assert.equal(parseSpokenExpense('dvadeset i pet eura za ručak', TODAY).amountCents, 2500);
+  assert.equal(parseSpokenExpense('v Merkatorju sem dal 10 evrov', TODAY).merchant, 'Mercator');
+});
+
+test('opis iz "z ..." (model včasih sliši "z" namesto "za")', () => {
+  assert.equal(parseSpokenExpense('z bencin sem dal petinšestdeset evrov.', TODAY).description, 'Bencin');
+  assert.equal(parseSpokenExpense('v lekarni sem dal dvanajst evrov in petdeset centov.', TODAY).description, 'Lekarna');
+});

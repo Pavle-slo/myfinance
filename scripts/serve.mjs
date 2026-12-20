@@ -25,6 +25,7 @@ http.createServer(async (req, res) => {
     res.writeHead(200, {
       'Content-Type': TYPES[path.extname(file)] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
+      'Content-Length': data.length,
     });
     res.end(data);
   } catch {

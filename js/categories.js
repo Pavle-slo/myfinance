@@ -8,7 +8,7 @@ export const CATEGORIES = [
     keywords: [
       'hran', 'kosil', 'vecerj', 'zajtrk', 'malic', 'namirnic', 'trgovin', 'kruh', 'mlek', 'sadj', 'zelenjav',
       'pic', 'burek', 'restavr', 'gostiln', 'kav', 'kafe', 'kafic', 'slascic', 'sendvic', 'pekarn',
-      'mercator', 'spar', 'eurospar', 'interspar', 'tus', 'hofer', 'lidl', 'jager', 'konzum', 'bingo', 'amko',
+      'mercator', 'merkator', 'spar', 'eurospar', 'interspar', 'tus', 'hofer', 'lidl', 'jager', 'konzum', 'bingo', 'amko',
       'mcdonald', 'wolt', 'glovo', 'rucak', 'rucka', 'vecer', 'dorucak', 'namirnice', 'hrane',
     ],
   },

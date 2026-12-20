@@ -34,6 +34,7 @@ export async function getDeviceId() {
 
 export const getSettings = async () => ({
   speechLang: await getMeta('speechLang', 'sl-SI'),
+  speechEngine: await getMeta('speechEngine', 'local'), // 'local' | 'browser'
 });
 
 // ---------- Budget ----------

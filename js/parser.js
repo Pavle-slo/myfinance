@@ -7,6 +7,7 @@
 import { guessCategory } from './categories.js';
 import { MERCHANTS } from './merchants.js';
 import { normalize, parseAmountToCents, toISODate } from './format.js';
+import { wordsToDigits } from './numberwords.js';
 
 const CURRENCY = '(?:€|eur(?:o|a|ov|i|ih)?|evr(?:o|a|ov|i|ih|e)?|euro?|e)';
 
@@ -28,6 +29,10 @@ export function extractAmount(text) {
   );
   let m = t.match(withCents);
   if (m) return { cents: Number(m[1]) * 100 + Number(m[2]), index: m.index };
+
+  // "15 evrov 20" (govorjeno: evri in centi brez besede "centov")
+  m = t.match(new RegExp(`(\\d+)\\s*${CURRENCY}\\s+(?:in\\s+|i\\s+)?(\\d{1,2})(?=\\s*(?:[.,!?]|$|za\\b|v\\b|pri\\b|u\\b))`, 'i'));
+  if (m) return { cents: Number(m[1]) * 100 + Number(m[2].padEnd(2, '0')), index: m.index };
 
   // Število z valuto: "42,80 €", "42 evrov", "€ 42", "65 eura"
   const numberRe = '(\\d{1,3}(?:[.\\s]\\d{3})+(?:,\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)';
@@ -127,7 +132,7 @@ function stripCaseEnding(word) {
 
 /** "za hrano" -> "Hrana"; "za kosilo" -> "Kosilo" */
 export function extractPurpose(text) {
-  const m = String(text).match(/\bza\s+([\p{L}][\p{L}\s]{1,40}?)(?=\s+(?:sem|smo|v|pri|u|in|i|včeraj|danes|\d)|[.,!?]|$)/iu);
+  const m = String(text).match(/\bz(?:a)?\s+([\p{L}][\p{L}\s]{1,40}?)(?=\s+(?:sem|smo|v|pri|u|in|i|včeraj|danes|\d)|[.,!?]|$)/iu);
   if (!m) return null;
   let phrase = m[1].trim();
   if (/^(evr|eur|cent)/i.test(phrase)) return null;
@@ -153,8 +158,9 @@ function lemmatizeSimple(phrase) {
  * Glavna funkcija: besedilo -> osnutek stroška.
  * Vrne { amountCents, merchant, description, date, category, categoryConfident, warnings[] }.
  */
-export function parseSpokenExpense(text, today = new Date()) {
+export function parseSpokenExpense(input, today = new Date()) {
   const warnings = [];
+  const text = wordsToDigits(input);
   const amount = extractAmount(text);
   if (!amount || amount.cents == null) warnings.push('Zneska nisem prepoznal – vpiši ga ročno.');
   if (amount?.currencyWarning === 'KM') warnings.push('Znesek je bil izgovorjen v KM – preveri pretvorbo v evre.');
@@ -170,6 +176,8 @@ export function parseSpokenExpense(text, today = new Date()) {
     description = String(text)
       .replace(/\d+([.,]\d+)?\s*(€|evr\w*|eur\w*|km)?/gi, '')
       .replace(/\b(sem|sam|porabil[a]?|potrosio|potrošio|potrošila|dal[a]?|plačal[a]?|platio|platila|danes|včeraj|jučer|danas)\b/gi, '')
+      .replace(/\s+([.,!?])/g, '$1')
+      .replace(/[\s.,!?]+$/g, '')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 60);

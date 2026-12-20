@@ -33,9 +33,14 @@ Podatki se shranjujejo samo v brskalniku na napravi, zato gostovanje ne vidi tvo
 | `js/parser.js` | Govor ali besedilo → osnutek stroška |
 | `js/receipt.js` | Besedilo z računa (OCR) → trgovina, datum, skupni znesek, postavke |
 | `js/ocr.js` | Tesseract.js, lokalno v brskalniku |
-| `js/speech.js` | Web Speech API |
+| `js/speech.js` | Web Speech API (prepoznava brskalnika, izbirno) |
+| `js/recorder.js` | Snemanje izjave z mikrofona (16 kHz, samodejni konec ob tišini) |
+| `js/local-speech.js`, `js/whisper-worker.js` | Lokalna prepoznava govora (Whisper v Web Workerju) |
+| `js/numberwords.js` | Števniki z besedo → številke ("dvainštirideset" → 42) |
 | `js/categories.js`, `js/merchants.js` | Kategorije, ključne besede in znani trgovci |
 | `vendor/tesseract/` | OCR knjižnica (Apache 2.0) in slovenski model |
+| `vendor/transformers/` | Transformers.js + ONNX Runtime WASM (Apache 2.0 / MIT) |
+| `models/whisper-base-sl/` | Slovenski govorni model, ~105 MB (glej README v mapi) |
 | `sw.js`, `manifest.webmanifest` | PWA |
 
 ## Podatkovni model in poznejša sinhronizacija
@@ -48,4 +53,5 @@ Podatki se shranjujejo samo v brskalniku na napravi, zato gostovanje ne vidi tvo
 ## Zasebnost
 
 - **OCR:** poteka lokalno; fotografija ne zapusti naprave in se po obdelavi zavrže. Prebrano surovo besedilo se ne shrani.
-- **Govor:** brskalnikova prepoznava govora. V Safariju jo zagotavlja Apple, ki lahko zvok obdela na svojih strežnikih. Storitev je brezplačna, aplikacija pa zvoka ne shranjuje.
+- **Govor (privzeto):** lokalni model Whisper base, prilagojen za slovenščino. Ob prvi uporabi se s strežnika aplikacije enkrat prenese ~105 MB, nato prepoznava teče na napravi brez interneta. Zvok ne zapusti naprave in se ne shrani.
+- **Govor (izbirno, v Nastavitvah):** brskalnikova prepoznava govora. V Safariju jo zagotavlja Apple, ki zvok obdela na svojih strežnikih. Na iPhonu pogosto deluje le enkrat, dokler Safarija ne zapreš.
