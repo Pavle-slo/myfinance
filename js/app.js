@@ -29,6 +29,7 @@ const sheet = $('#sheet');
 const backdrop = $('#sheet-backdrop');
 const tabbar = $('.tabbar');
 
+const APP_VERSION = '0.8';
 const CURRENT_MONTH = () => monthKey(new Date());
 const state = { month: CURRENT_MONTH(), route: 'pregled', filter: { q: '', category: '', all: false } };
 
@@ -708,7 +709,7 @@ async function renderSettings() {
       <p><strong>Računi (OCR):</strong> besedilo se prebere lokalno v brskalniku (Tesseract.js). Fotografija ne zapusti naprave in se po obdelavi zavrže – shrani se samo potrjen strošek in postavke.</p>
       <p><strong>Govor (lokalni model):</strong> zvok se prepozna na telefonu z modelom Whisper, prilagojenim za slovenščino. Zvok ne zapusti naprave in se po prepoznavi zavrže.</p>
       <p><strong>Govor (prepoznava brskalnika):</strong> če jo izbereš, zvok obdela Apple na svojih strežnikih (brezplačno).</p>
-      <p class="small muted">MyFinance 0.7 · prva faza</p>
+      <p class="small muted">MyFinance ${APP_VERSION} · prva faza</p>
     </section>`;
 
   $('#budget-form').addEventListener('submit', async (e) => {
@@ -1614,7 +1615,19 @@ function defaultDateForMonth() {
 // ====================== Zagon ======================
 
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  navigator.serviceWorker.register('sw.js').catch((err) => console.warn('SW ni registriran:', err));
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  const regP = navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+    .catch((err) => { console.warn('SW ni registriran:', err); return null; });
+  // Aplikacija z začetnega zaslona ostane dolgo odprta: ob vrnitvi vanjo preveri, ali je nova različica.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') regP.then((r) => r?.update()).catch(() => {});
+  });
+  // Nova različica je prevzela stran – osveži (če ni odprt obrazec), da se naložijo nove datoteke.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || !sheet.hidden || sessionStorage.getItem('myfinance-upd-reload') === APP_VERSION) return;
+    sessionStorage.setItem('myfinance-upd-reload', APP_VERSION);
+    location.reload();
+  });
   // Večnitna prepoznava govora potrebuje "cross-origin isolation" (glave doda sw.js).
   // Ko SW prvič prevzame stran, jo enkrat osvežimo, da glave začnejo veljati.
   const ensureIsolated = () => {

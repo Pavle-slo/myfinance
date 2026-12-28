@@ -2,7 +2,7 @@
 // - Lupina aplikacije se predpomni ob namestitvi.
 // - OCR in govorne knjižnice (vendor/) ter govorni model (models/, ~105 MB) se predpomnijo ob prvi uporabi.
 // Ob spremembi datotek povečaj VERSION.
-const VERSION = 'v12';
+const VERSION = 'v13';
 const SHELL_CACHE = `myfinance-shell-${VERSION}`;
 const VENDOR_CACHE = 'myfinance-vendor-v2'; // tesseract 7 + transformers 4
 // Govorni modeli: vsak v svojem predpomnilniku "myfinance-models-<mapa>-v1"
@@ -52,7 +52,10 @@ function isolate(res) {
 }
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(SHELL_CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' – mimo HTTP predpomnilnika brskalnika (GitHub Pages ga hrani 10 min)
+  event.waitUntil(caches.open(SHELL_CACHE)
+    .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -86,7 +89,8 @@ self.addEventListener('fetch', (event) => {
   // Lupina: najprej omrežje (sveže datoteke), ob napaki predpomnilnik
   event.respondWith((async () => {
     try {
-      const res = await fetch(req);
+      // no-cache: vedno preveri pri strežniku, ali je datoteka nova (sicer bi telefon do 10 min kazal staro različico)
+      const res = await fetch(new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }));
       if (res.ok) (await caches.open(SHELL_CACHE)).put(req, res.clone());
       return isolate(res);
     } catch {
