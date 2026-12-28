@@ -393,3 +393,9 @@ details.raw pre { white-space: pre-wrap; font-size: 12px; background: var(--card
 .cm-row.off .ic, .cm-row.off .nm { opacity: .45; }
 .icon-pick { gap: 10px 6px; }
 .icon-pick .tile[aria-pressed="true"] .ic { background: var(--green-800); color: #fff; }
+.inc-wrap { display: flex; align-items: center; gap: 4px; }
+.inc-wrap + .inc-wrap { border-top: 1px solid var(--line); }
+.inc-wrap .row { flex: 1; min-width: 0; }
+.inc-del { flex: none; color: var(--red); }
+.inc-del svg { width: 20px; height: 20px; }
+.inc-list { margin-top: 10px; border-top: 1px solid var(--line); }

@@ -230,16 +230,20 @@ function incomeCard(s) {
         <div><span class="small muted">${save < 0 ? 'Primanjkljaj' : 'Prihranek'}</span><strong class="num ${save < 0 ? 'neg' : 'pos'}">${formatEUR(Math.abs(save))}</strong></div>
       </div>
       <p class="small muted" style="margin:10px 0 0">${save >= 0 ? `Privarčuješ <strong>${rate} %</strong> prihodkov.` : `<span class="warn-txt">▲ Porabil si ${formatEUR(-save)} več, kot si zaslužil.</span>`}</p>
+      <div class="inc-list">${s.incomes.map(incomeRow).join('')}</div>
     </section>`;
 }
 
 function incomeRow(i) {
   return `
-    <button class="row" data-action="edit-income" data-id="${esc(i.id)}">
-      <span class="ic inc">${icon('income')}</span>
-      <span class="txt"><div class="t1">${esc(i.description)}</div><div class="t2">${esc(formatDateShort(i.date))}</div></span>
-      <span class="amt num pos">+${formatEUR(i.amountCents)}</span>
-    </button>`;
+    <div class="inc-wrap">
+      <button class="row" data-action="edit-income" data-id="${esc(i.id)}">
+        <span class="ic inc">${icon('income')}</span>
+        <span class="txt"><div class="t1">${esc(i.description)}</div><div class="t2">${esc(formatDateShort(i.date))}</div></span>
+        <span class="amt num pos">+${formatEUR(i.amountCents)}</span>
+      </button>
+      <button class="icon-btn inc-del" data-action="delete-income" data-id="${esc(i.id)}" aria-label="Izbriši prihodek ${esc(i.description)}">${icon('trash')}</button>
+    </div>`;
 }
 
 function plural(n, one, two, few, many) {
@@ -704,7 +708,7 @@ async function renderSettings() {
       <p><strong>Računi (OCR):</strong> besedilo se prebere lokalno v brskalniku (Tesseract.js). Fotografija ne zapusti naprave in se po obdelavi zavrže – shrani se samo potrjen strošek in postavke.</p>
       <p><strong>Govor (lokalni model):</strong> zvok se prepozna na telefonu z modelom Whisper, prilagojenim za slovenščino. Zvok ne zapusti naprave in se po prepoznavi zavrže.</p>
       <p><strong>Govor (prepoznava brskalnika):</strong> če jo izbereš, zvok obdela Apple na svojih strežnikih (brezplačno).</p>
-      <p class="small muted">MyFinance 0.6 · prva faza</p>
+      <p class="small muted">MyFinance 0.7 · prva faza</p>
     </section>`;
 
   $('#budget-form').addEventListener('submit', async (e) => {
@@ -1550,6 +1554,15 @@ document.addEventListener('click', async (e) => {
     case 'quick-add': openQuickAdd(); break;
     case 'add-income': openIncome(); break;
     case 'edit-income': editIncome(el.dataset.id); break;
+    case 'delete-income': {
+      const inc = await store.getIncome(el.dataset.id);
+      if (inc && confirm(`Izbrisati prihodek »${inc.description}« (${formatEUR(inc.amountCents)})?`)) {
+        await store.deleteIncome(inc.id);
+        toast('Prihodek izbrisan.');
+        render();
+      }
+      break;
+    }
     case 'manage-cats': openCategoryManager(); break;
     case 'clear-filter': state.filter = { q: '', category: '', all: false }; render(); break;
     case 'toggle-cat-all': state.catAll = !state.catAll; render(); break;
