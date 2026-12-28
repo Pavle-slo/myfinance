@@ -5,9 +5,11 @@ import {
 } from './format.js';
 import { CATEGORIES, getCategory, guessCategory } from './categories.js';
 import {
-  dailyTotals, cumulative, projection, weekdayTotals, WEEKDAYS, topExpenses, groupByLabel, lastMonths, daysInMonth,
+  dailyTotals, cumulative, projection, weekdayTotals, WEEKDAYS, topExpenses, groupByLabel, lastMonths, daysInMonth, pieParts,
 } from './stats.js';
-import { barChart, cumulativeChart, sparkBars } from './charts.js';
+import {
+  barChart, cumulativeChart, sparkBars, donutChart, PIE_COLORS, PIE_OTHER,
+} from './charts.js';
 import * as store from './store.js';
 import { requestPersistence } from './db.js';
 import { parseSpokenExpense } from './parser.js';
@@ -26,8 +28,6 @@ const tabbar = $('.tabbar');
 
 const CURRENT_MONTH = () => monthKey(new Date());
 const state = { month: CURRENT_MONTH(), route: 'pregled' };
-
-const BAR_SHADES = ['#1E6B43', '#4E9A6C', '#7DBB8F', '#A9D6B4', '#C3E3CB', '#D3EAD8', '#DDEFE1'];
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -137,16 +137,25 @@ function categoryTiles() {
     </button>`).join('')}</div>`;
 }
 
-function categoryBars(byCategory) {
-  const rows = Object.entries(byCategory).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
-  if (!rows.length) return '<div class="empty">V tem mesecu še ni stroškov.</div>';
-  const max = rows[0][1];
-  return rows.map(([id, cents], i) => `
-    <div class="cat-row">
-      <span class="name">${esc(getCategory(id).label)}</span>
-      <span class="bar"><span style="width:${Math.max(4, (cents / max) * 100)}%;background:${BAR_SHADES[Math.min(i, BAR_SHADES.length - 1)]}"></span></span>
-      <span class="amt num">${formatEUR(cents)}</span>
-    </div>`).join('');
+/** Tortni graf kategorij z legendo (ime, delež, znesek). Vrstice vodijo na podrobnosti kategorije. */
+function categoryPie(byCategory, spentCents) {
+  const parts = pieParts(byCategory);
+  if (!parts.length) return '<div class="empty">V tem mesecu še ni stroškov.</div>';
+  const pct = (sh) => `${Math.round(sh * 100)} %`;
+  const items = parts.map((p, i) => {
+    const color = p.id === 'ostalo' ? PIE_OTHER : PIE_COLORS[i];
+    const label = p.id === 'ostalo' ? `Ostalo (${p.ids.length})` : getCategory(p.id).label;
+    const tipNames = p.id === 'ostalo' ? `: ${p.ids.map((id) => getCategory(id).label).join(', ')}` : '';
+    return { ...p, color, label, tip: `${label}${tipNames} · ${formatEUR(p.cents)} · ${pct(p.share)}` };
+  });
+  const svg = donutChart(items, { value: formatEUR(spentCents).replace(/,\d\d/, ''), label: 'skupaj' });
+  const legend = items.map((it) => `
+    <a class="pie-row" href="${it.id === 'ostalo' ? '#/grafi' : `#/grafi/${encodeURIComponent(it.id)}`}">
+      <i class="sw" style="background:${it.color}"></i>
+      <span class="pl"><span class="pn">${esc(it.label)}</span><span class="pa num">${formatEUR(it.cents)}</span></span>
+      <span class="pp num">${pct(it.share)}</span>
+    </a>`).join('');
+  return `<div class="pie">${svg}<div class="pie-legend">${legend}</div></div>`;
 }
 
 async function renderOverview() {
@@ -182,7 +191,7 @@ async function renderOverview() {
 
     <section class="card">
       <h2>Poraba po kategorijah</h2>
-      ${categoryBars(s.byCategory)}
+      ${categoryPie(s.byCategory, s.spentCents)}
     </section>
 
     <h2 class="section-title">Nedavni stroški</h2>
@@ -403,6 +412,8 @@ async function renderCharts() {
     ${has ? chartCard('Poraba skozi mesec', cumulativeChart(cum, days, s.budgetCents, tips)
       + `<div class="legend"><span><i class="sw line"></i>poraba</span><span><i class="sw dash"></i>enakomeren tempo do budgeta</span></div>`, paceNote) : ''}
 
+    ${has ? chartCard('Razdelitev po kategorijah', categoryPie(s.byCategory, s.spentCents), 'Tapni del torte za znesek ali kategorijo za podrobnosti.') : ''}
+
     <section class="card chart-card">
       <h2>Po kategorijah</h2>
       ${cats.length ? `<p class="small muted chart-note">Tapni kategorijo za vse njene stroške in grafe.</p><div class="cat-links">${catRows}</div>` : '<div class="empty">V tem mesecu še ni stroškov.</div>'}
@@ -573,7 +584,7 @@ async function renderSettings() {
       <p><strong>Računi (OCR):</strong> besedilo se prebere lokalno v brskalniku (Tesseract.js). Fotografija ne zapusti naprave in se po obdelavi zavrže – shrani se samo potrjen strošek in postavke.</p>
       <p><strong>Govor (lokalni model):</strong> zvok se prepozna na telefonu z modelom Whisper, prilagojenim za slovenščino. Zvok ne zapusti naprave in se po prepoznavi zavrže.</p>
       <p><strong>Govor (prepoznava brskalnika):</strong> če jo izbereš, zvok obdela Apple na svojih strežnikih (brezplačno).</p>
-      <p class="small muted">MyFinance 0.4 · prva faza</p>
+      <p class="small muted">MyFinance 0.5 · prva faza</p>
     </section>`;
 
   $('#budget-form').addEventListener('submit', async (e) => {

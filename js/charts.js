@@ -130,3 +130,40 @@ export function sparkBars(values, activeIndex = values.length - 1) {
 function svgWrap(inner, H, title = '') {
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" ${title ? `aria-label="${esc(title)}"` : ''} preserveAspectRatio="xMidYMid meet" font-family="inherit">${inner}</svg>`;
 }
+
+// Kategorične barve (preverjene za barvno slepoto, sosednji pari). Vrstni red je fiksen;
+// "Ostalo" je nevtralno siva. Ker so nekatere barve na beli pod 3:1, ima graf vedno legendo z imeni in zneski.
+export const PIE_COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac'];
+export const PIE_OTHER = '#A3ABA5';
+
+/**
+ * Kolobarni (tortni) graf. parts: [{ share, color, tip }]; center: { value, label }.
+ */
+export function donutChart(parts, center = {}, size = 168) {
+  const cx = size / 2;
+  const cy = size / 2;
+  const R = size / 2 - 2;
+  const r = R - 26;
+  let out = '';
+  const valid = parts.filter((p) => p.share > 0);
+  if (valid.length === 1) {
+    const p = valid[0];
+    out += `<circle cx="${cx}" cy="${cy}" r="${(R + r) / 2}" fill="none" stroke="${p.color}" stroke-width="${R - r}" class="hit" data-tip="${esc(p.tip)}"/>`;
+  } else {
+    let a0 = -Math.PI / 2;
+    for (const p of valid) {
+      const a1 = a0 + p.share * Math.PI * 2;
+      const large = a1 - a0 > Math.PI ? 1 : 0;
+      const pt = (rad, a) => `${(cx + rad * Math.cos(a)).toFixed(2)},${(cy + rad * Math.sin(a)).toFixed(2)}`;
+      const d = `M${pt(R, a0)}A${R},${R} 0 ${large} 1 ${pt(R, a1)}L${pt(r, a1)}A${r},${r} 0 ${large} 0 ${pt(r, a0)}Z`;
+      // 2 px bela reža med deli
+      out += `<path d="${d}" fill="${p.color}" stroke="#fff" stroke-width="2" stroke-linejoin="round" class="hit" data-tip="${esc(p.tip)}"/>`;
+      a0 = a1;
+    }
+  }
+  if (center.value) {
+    out += `<text x="${cx}" y="${cy + 2}" text-anchor="middle" font-size="17" font-weight="800" fill="#0B4227">${esc(center.value)}</text>`;
+    if (center.label) out += `<text x="${cx}" y="${cy + 20}" text-anchor="middle" font-size="11" fill="${C.text}">${esc(center.label)}</text>`;
+  }
+  return `<svg class="donut" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="${esc(center.aria || 'Tortni graf po kategorijah')}">${out}</svg>`;
+}

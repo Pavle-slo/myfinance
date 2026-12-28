@@ -105,3 +105,20 @@ export function formatEURShort(cents) {
   return `${Math.round(e)} €`;
 }
 
+
+/**
+ * Deli za tortni graf: največjih (maxParts-1) kategorij + "Ostalo" za preostanek.
+ * byCategory: { id: cents }. Vrne [{ id, cents, share }] (id 'ostalo' za združene).
+ */
+export function pieParts(byCategory, maxParts = 6) {
+  const rows = Object.entries(byCategory).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  const total = rows.reduce((s, [, v]) => s + v, 0);
+  if (!total) return [];
+  const keep = rows.length > maxParts ? rows.slice(0, maxParts - 1) : rows;
+  const parts = keep.map(([id, cents]) => ({ id, cents }));
+  if (rows.length > maxParts) {
+    const rest = rows.slice(maxParts - 1);
+    parts.push({ id: 'ostalo', cents: rest.reduce((s, [, v]) => s + v, 0), ids: rest.map(([id]) => id) });
+  }
+  return parts.map((p) => ({ ...p, share: p.cents / total }));
+}

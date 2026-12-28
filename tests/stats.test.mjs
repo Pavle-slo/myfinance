@@ -69,3 +69,20 @@ test('grafi so veljaven SVG brez NaN', () => {
   }
   assert.match(svgs[0], /y&lt;z/);
 });
+
+test('tortni graf: največjih 5 + Ostalo', async () => {
+  const { pieParts } = await import('../js/stats.js');
+  const { donutChart } = await import('../js/charts.js');
+  const by = { a: 600, b: 500, c: 400, d: 300, e: 200, f: 100, g: 50, h: 0 };
+  const p = pieParts(by);
+  assert.equal(p.length, 6);
+  assert.equal(p[5].id, 'ostalo');
+  assert.equal(p[5].cents, 150);
+  assert.deepEqual(p[5].ids, ['f', 'g']);
+  assert.ok(Math.abs(p.reduce((s, x) => s + x.share, 0) - 1) < 1e-9);
+  assert.equal(pieParts({ a: 100, b: 50 }).length, 2);
+  assert.deepEqual(pieParts({}), []);
+  const svg = donutChart(p.map((x) => ({ share: x.share, color: '#000', tip: x.id })), { value: '21,50 €' });
+  assert.doesNotMatch(svg, /NaN|undefined/);
+  assert.match(donutChart([{ share: 1, color: '#000', tip: 'x' }]), /<circle/);
+});
