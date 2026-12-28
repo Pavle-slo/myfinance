@@ -3,7 +3,9 @@
 // (npr. js/sync.js, ki bere zapise z updatedAt > zadnja sinhronizacija).
 import { idb } from './db.js';
 import { monthKey } from './format.js';
-import { DEFAULT_CATEGORY, getCategory } from './categories.js';
+import {
+  DEFAULT_CATEGORY, getCategory, applyCategoryConfig, allCategories,
+} from './categories.js';
 
 const nowISO = () => new Date().toISOString();
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID()
@@ -37,6 +39,19 @@ export const getSettings = async () => ({
   speechEngine: await getMeta('speechEngine', 'local'), // 'local' | 'browser'
   speechModel: await getMeta('speechModel', 'small'), // 'small' | 'base' (js/local-speech.js)
 });
+
+// ---------- Kategorije (uporabniške nastavitve) ----------
+
+/** Naloži nastavitve kategorij in jih uporabi. Pokliči ob zagonu, pred branjem/pisanjem stroškov. */
+export async function loadCategories() {
+  applyCategoryConfig(await getMeta('categories', []));
+}
+
+/** config: [{ id, label, icon, hidden, custom }] v želenem vrstnem redu. */
+export async function saveCategories(config) {
+  applyCategoryConfig(config);
+  await setMeta('categories', allCategories());
+}
 
 // ---------- Budget ----------
 // Budget se hrani kot zgodovina sprememb: { fromMonth, amountCents }.
@@ -162,10 +177,57 @@ export async function listExpenses(month) {
   return rows.filter((e) => !e.deleted).sort(byDateDesc);
 }
 
+// ---------- Prihodki ----------
+// { id, amountCents, description, date, month, createdAt, updatedAt, deleted, deviceId }
+
+function sanitizeIncome(input) {
+  const amountCents = Math.round(Number(input.amountCents));
+  if (!Number.isFinite(amountCents) || amountCents <= 0) throw new Error('Znesek mora biti večji od 0.');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date || '')) throw new Error('Neveljaven datum.');
+  return {
+    amountCents,
+    description: String(input.description || '').trim().slice(0, 80) || 'Prihodek',
+    date: input.date,
+    month: monthKey(input.date),
+  };
+}
+
+export async function addIncome(input) {
+  const ts = nowISO();
+  const rec = { id: uuid(), ...sanitizeIncome(input), createdAt: ts, updatedAt: ts, deleted: false, deviceId: await getDeviceId() };
+  await idb.put('incomes', rec);
+  return rec;
+}
+
+export async function updateIncome(id, changes) {
+  const existing = await idb.get('incomes', id);
+  if (!existing) throw new Error('Prihodek ne obstaja.');
+  const rec = { ...existing, ...sanitizeIncome({ ...existing, ...changes }), updatedAt: nowISO(), deviceId: await getDeviceId() };
+  await idb.put('incomes', rec);
+  return rec;
+}
+
+export async function deleteIncome(id) {
+  const existing = await idb.get('incomes', id);
+  if (!existing) return;
+  await idb.put('incomes', { ...existing, deleted: true, updatedAt: nowISO(), deviceId: await getDeviceId() });
+}
+
+export async function getIncome(id) {
+  const r = await idb.get('incomes', id);
+  return r && !r.deleted ? r : null;
+}
+
+export async function listIncomes(month) {
+  const rows = month ? await idb.getAllByIndex('incomes', 'month', month) : await idb.getAll('incomes');
+  return rows.filter((e) => !e.deleted).sort(byDateDesc);
+}
+
 /** Povzetek meseca za glavni zaslon. */
 export async function getMonthSummary(month) {
-  const [expenses, budgetCents] = await Promise.all([listExpenses(month), getBudgetFor(month)]);
+  const [expenses, budgetCents, incomes] = await Promise.all([listExpenses(month), getBudgetFor(month), listIncomes(month)]);
   const spentCents = expenses.reduce((s, e) => s + e.amountCents, 0);
+  const incomeCents = incomes.reduce((s, e) => s + e.amountCents, 0);
   const byCategory = {};
   for (const e of expenses) byCategory[e.category] = (byCategory[e.category] || 0) + e.amountCents;
   return {
@@ -176,6 +238,8 @@ export async function getMonthSummary(month) {
     ratio: budgetCents > 0 ? spentCents / budgetCents : 0,
     byCategory,
     expenses,
+    incomes,
+    incomeCents,
   };
 }
 
@@ -190,8 +254,13 @@ export async function getMonthlyTotals() {
     m.byCategory[e.category] = (m.byCategory[e.category] || 0) + e.amountCents;
     map.set(e.month, m);
   }
+  for (const i of await listIncomes()) {
+    const m = map.get(i.month) || { month: i.month, spentCents: 0, count: 0, byCategory: {} };
+    m.incomeCents = (m.incomeCents || 0) + i.amountCents;
+    map.set(i.month, m);
+  }
   const months = [...map.values()].sort((a, b) => b.month.localeCompare(a.month));
-  for (const m of months) m.budgetCents = await getBudgetFor(m.month);
+  for (const m of months) { m.budgetCents = await getBudgetFor(m.month); m.incomeCents ||= 0; }
   return months;
 }
 
@@ -204,6 +273,8 @@ export async function exportData() {
     exportedAt: nowISO(),
     expenses: await idb.getAll('expenses'),
     budgets: await idb.getAll('budgets'),
+    incomes: await idb.getAll('incomes'),
+    categories: await idb.get('meta', 'categories') || null,
     settings: { speechLang: await getMeta('speechLang', 'sl-SI') },
   };
 }
@@ -219,6 +290,18 @@ export async function importData(data) {
     await idb.putMany(store, toWrite);
     return toWrite.length;
   };
+  // Kategorije najprej – da stroški z lastnimi kategorijami ne padejo v "Drugo".
+  const cat = data.categories;
+  if (cat && Array.isArray(cat.value)) {
+    const mine = await idb.get('meta', 'categories');
+    if (!mine || (cat.updatedAt && mine.updatedAt < cat.updatedAt)) await saveCategories(cat.value);
+    else {
+      // obdrži svoje, dodaj manjkajoče lastne kategorije iz kopije
+      const have = new Set(allCategories().map((c) => c.id));
+      const extra = cat.value.filter((c) => c?.custom && !have.has(c.id));
+      if (extra.length) await saveCategories([...allCategories(), ...extra]);
+    }
+  }
   // Uvožene stroške preverimo enako kot nove vnose; neveljavne preskočimo.
   const validExpenses = [];
   for (const r of data.expenses) {
@@ -232,13 +315,26 @@ export async function importData(data) {
   }
   const validBudgets = (data.budgets || []).filter((b) => b?.id && /^\d{4}-\d{2}$/.test(b.fromMonth)
     && Number.isFinite(b.amountCents) && b.updatedAt);
+  const validIncomes = [];
+  for (const r of data.incomes || []) {
+    try {
+      if (!r?.id || !r.updatedAt) continue;
+      validIncomes.push({
+        id: String(r.id), createdAt: r.createdAt || r.updatedAt, updatedAt: String(r.updatedAt),
+        deleted: Boolean(r.deleted), deviceId: r.deviceId || null, ...sanitizeIncome(r),
+      });
+    } catch { /* neveljaven zapis */ }
+  }
   const e = await merge('expenses', validExpenses);
   const b = await merge('budgets', validBudgets);
-  return { expenses: e, budgets: b };
+  const i = await merge('incomes', validIncomes);
+  return { expenses: e, budgets: b, incomes: i };
 }
 
 export async function wipeAll() {
   await idb.clear('expenses');
   await idb.clear('budgets');
+  await idb.clear('incomes');
   await idb.clear('meta');
+  applyCategoryConfig([]);
 }

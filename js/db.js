@@ -3,6 +3,7 @@
 // Shrambe (object stores):
 //   expenses – stroški (ključ: id/UUID, indeks: month)
 //   budgets  – zgodovina budgeta: { id, fromMonth: "YYYY-MM", amountCents, ... }
+//   incomes  – prihodki (ključ: id/UUID, indeks: month) – od različice 2
 //   meta     – nastavitve in podatki naprave (ključ: key)
 //
 // Vsak sinhronizirani zapis ima: id, createdAt, updatedAt, deleted (tombstone), deviceId.
@@ -10,7 +11,7 @@
 // brez spremembe sheme.
 
 const DB_NAME = 'myfinance';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise = null;
 
@@ -29,11 +30,21 @@ export function openDB() {
         const s = db.createObjectStore('budgets', { keyPath: 'id' });
         s.createIndex('updatedAt', 'updatedAt');
       }
+      if (!db.objectStoreNames.contains('incomes')) {
+        const s = db.createObjectStore('incomes', { keyPath: 'id' });
+        s.createIndex('month', 'month');
+        s.createIndex('updatedAt', 'updatedAt');
+      }
       if (!db.objectStoreNames.contains('meta')) {
         db.createObjectStore('meta', { keyPath: 'key' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // Če druga stran nadgradi bazo, zapri to povezavo (sicer bi nadgradnjo blokirala).
+      db.onversionchange = () => { db.close(); dbPromise = null; };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
     req.onblocked = () => reject(new Error('Baza je zaklenjena – zapri druge zavihke z aplikacijo.'));
   });

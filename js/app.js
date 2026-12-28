@@ -3,12 +3,15 @@ import {
   formatEUR, formatMonth, formatMonthShort, formatDate, formatDateShort, monthKey, addMonths,
   toISODate, parseAmountToCents, centsToInput,
 } from './format.js';
-import { CATEGORIES, getCategory, guessCategory } from './categories.js';
+import {
+  CATEGORIES, getCategory, guessCategory, allCategories, ICON_CHOICES, newCategoryId, DEFAULT_CATEGORY,
+} from './categories.js';
 import {
   dailyTotals, cumulative, projection, weekdayTotals, WEEKDAYS, topExpenses, groupByLabel, lastMonths, daysInMonth, pieParts,
+  frequentAmounts, filterExpenses,
 } from './stats.js';
 import {
-  barChart, cumulativeChart, sparkBars, donutChart, PIE_COLORS, PIE_OTHER,
+  barChart, cumulativeChart, sparkBars, donutChart, PIE_COLORS, PIE_OTHER, groupedBarChart, INCOME_COLOR, EXPENSE_COLOR,
 } from './charts.js';
 import * as store from './store.js';
 import { requestPersistence } from './db.js';
@@ -27,7 +30,7 @@ const backdrop = $('#sheet-backdrop');
 const tabbar = $('.tabbar');
 
 const CURRENT_MONTH = () => monthKey(new Date());
-const state = { month: CURRENT_MONTH(), route: 'pregled' };
+const state = { month: CURRENT_MONTH(), route: 'pregled', filter: { q: '', category: '', all: false } };
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -184,6 +187,8 @@ async function renderOverview() {
       <div class="ratio"><span>${pct} % porabljeno</span><span>${s.expenses.length} ${plural(s.expenses.length, 'strošek', 'stroška', 'stroški', 'stroškov')}</span></div>
     </section>
 
+    ${incomeCard(s)}
+
     <section class="card">
       <div class="quick-head"><h2>Dodaj strošek</h2><span class="small muted">izberi kategorijo</span></div>
       ${categoryTiles()}
@@ -209,6 +214,34 @@ async function renderOverview() {
     </div>`;
 }
 
+/** Prihodki, stroški in prihranek meseca (na prvi strani). */
+function incomeCard(s) {
+  if (!s.incomes.length) {
+    return `<button class="income-cta" data-action="add-income">${icon('income')}<span><strong>Dodaj prihodek</strong><span class="small muted">plača, honorar … – da vidiš, koliko privarčuješ</span></span>${icon('chev-r')}</button>`;
+  }
+  const save = s.incomeCents - s.spentCents;
+  const rate = s.incomeCents ? Math.round((save / s.incomeCents) * 100) : 0;
+  return `
+    <section class="card">
+      <div class="quick-head"><h2>Prihodki in prihranek</h2><button class="link-btn" data-action="add-income">+ Prihodek</button></div>
+      <div class="money3">
+        <div><span class="small muted">Prihodki</span><strong class="num">${formatEUR(s.incomeCents)}</strong></div>
+        <div><span class="small muted">Stroški</span><strong class="num">${formatEUR(s.spentCents)}</strong></div>
+        <div><span class="small muted">${save < 0 ? 'Primanjkljaj' : 'Prihranek'}</span><strong class="num ${save < 0 ? 'neg' : 'pos'}">${formatEUR(Math.abs(save))}</strong></div>
+      </div>
+      <p class="small muted" style="margin:10px 0 0">${save >= 0 ? `Privarčuješ <strong>${rate} %</strong> prihodkov.` : `<span class="warn-txt">▲ Porabil si ${formatEUR(-save)} več, kot si zaslužil.</span>`}</p>
+    </section>`;
+}
+
+function incomeRow(i) {
+  return `
+    <button class="row" data-action="edit-income" data-id="${esc(i.id)}">
+      <span class="ic inc">${icon('income')}</span>
+      <span class="txt"><div class="t1">${esc(i.description)}</div><div class="t2">${esc(formatDateShort(i.date))}</div></span>
+      <span class="amt num pos">+${formatEUR(i.amountCents)}</span>
+    </button>`;
+}
+
 function plural(n, one, two, few, many) {
   const m = n % 100;
   if (m === 1) return one;
@@ -219,17 +252,27 @@ function plural(n, one, two, few, many) {
 
 // ====================== Stroški + primerjava ======================
 
-async function renderExpenses() {
-  const [s, months] = await Promise.all([store.getMonthSummary(state.month), store.getMonthlyTotals()]);
-  view.classList.remove('has-actions');
-
-  // Združi po dnevih
+function dayGroups(expenses) {
   const groups = [];
-  for (const e of s.expenses) {
+  for (const e of expenses) {
     const last = groups[groups.length - 1];
     if (last && last.date === e.date) last.items.push(e);
     else groups.push({ date: e.date, items: [e] });
   }
+  return groups.map((g) => {
+    const short = formatDateShort(g.date);
+    const sum = g.items.reduce((a, e) => a + e.amountCents, 0);
+    return `<div class="day-head"><span>${esc(short)}${short.includes('.') ? '' : ` · ${esc(formatDate(g.date))}`}</span><span class="num">${formatEUR(sum)}</span></div>
+      <div class="list">${g.items.map(expenseRow).join('')}</div>`;
+  }).join('');
+}
+
+const filterActive = () => Boolean(state.filter.q.trim() || state.filter.category || state.filter.all);
+
+async function renderExpenses() {
+  const [s, months, all] = await Promise.all([store.getMonthSummary(state.month), store.getMonthlyTotals(), store.listExpenses()]);
+  view.classList.remove('has-actions');
+  const f = state.filter;
 
   view.innerHTML = `
     <header class="header" style="justify-content:space-between">
@@ -237,16 +280,33 @@ async function renderExpenses() {
       <button class="btn btn-soft" data-action="add-manual" style="min-height:44px">${icon('plus')}Dodaj</button>
     </header>
 
+    <div class="search-bar">${icon('search')}<input type="search" id="exp-q" class="input" placeholder="Išči: Lidl, pica, 12,50 …" value="${esc(f.q)}" autocomplete="off" enterkeyhint="search"></div>
+    <div class="chips scroll" id="exp-cats">
+      <button type="button" class="chip" data-fcat="" aria-pressed="${!f.category}">Vse</button>
+      ${CATEGORIES.map((c) => `<button type="button" class="chip" data-fcat="${c.id}" aria-pressed="${f.category === c.id}">${icon(c.icon)}${esc(c.label)}</button>`).join('')}
+    </div>
+    <div class="seg" role="group" aria-label="Obdobje">
+      <button type="button" data-fall="0" aria-pressed="${!f.all}">${esc(formatMonth(state.month))}</button>
+      <button type="button" data-fall="1" aria-pressed="${f.all}">Vsi meseci</button>
+    </div>
+
+    <div id="exp-results"></div>
+
+    <div id="exp-month-extra" ${filterActive() ? 'hidden' : ''}>
     <section class="card" style="margin-top:0">
       <div class="setting-row" style="padding-top:0"><span class="muted">Porabljeno</span><strong class="num">${formatEUR(s.spentCents)}</strong></div>
       <div class="setting-row"><span class="muted">Budget</span><span class="num">${formatEUR(s.budgetCents)}</span></div>
       <div class="setting-row" style="padding-bottom:0"><span class="muted">${s.remainingCents < 0 ? 'Prekoračeno' : 'Na voljo'}</span><span class="num" style="${s.remainingCents < 0 ? 'color:var(--red);font-weight:700' : ''}">${formatEUR(Math.abs(s.remainingCents))}</span></div>
     </section>
 
-    ${groups.length ? groups.map((g) => `
-      <div class="day-head">${esc(formatDateShort(g.date))}${formatDateShort(g.date).includes('.') ? '' : ` · ${esc(formatDate(g.date))}`}</div>
-      <div class="list">${g.items.map(expenseRow).join('')}</div>`).join('')
-    : '<div class="card"><div class="empty">V tem mesecu ni stroškov.</div></div>'}
+    ${s.expenses.length ? dayGroups(s.expenses) : '<div class="card"><div class="empty">V tem mesecu ni stroškov.</div></div>'}
+
+    <div class="section-title" style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0;font-size:21px">Prihodki</h2>
+      <button class="btn btn-soft" data-action="add-income" style="min-height:40px">${icon('plus')}Prihodek</button></div>
+    ${s.incomes.length
+    ? `<div class="list">${s.incomes.map(incomeRow).join('')}</div>
+       <p class="small muted" style="margin:8px 6px 0">Skupaj ${formatEUR(s.incomeCents)} · ${s.incomeCents >= s.spentCents ? `prihranek ${formatEUR(s.incomeCents - s.spentCents)}` : `<span class="warn-txt">primanjkljaj ${formatEUR(s.spentCents - s.incomeCents)}</span>`}</p>`
+    : '<div class="card" style="margin-top:0"><div class="empty">V tem mesecu ni vnesenih prihodkov.</div></div>'}
 
     <h2 class="section-title">Primerjava mesecev</h2>
     ${renderComparison(months, s)}
@@ -257,7 +317,41 @@ async function renderExpenses() {
       ${s.expenses.length ? `<button class="btn btn-soft btn-block" data-action="delete-month">${icon('trash')}Izbriši vse stroške v mesecu ${esc(formatMonth(state.month).toLowerCase())}</button>` : ''}
       <button class="btn btn-danger btn-block" data-action="delete-all-expenses">${icon('trash')}Izbriši vse stroške (vsi meseci)</button>
       <p class="small muted" style="margin:0">Budget in nastavitve ostanejo. Priporočamo, da prej v nastavitvah izvoziš varnostno kopijo.</p>
-    </section>` : ''}`;
+    </section>` : ''}
+    </div>`;
+
+  // Iskanje: posodobi samo rezultate, da polje obdrži fokus.
+  const results = $('#exp-results');
+  const extra = $('#exp-month-extra');
+  const update = () => {
+    const active = filterActive();
+    extra.hidden = active;
+    if (!active) { results.innerHTML = ''; return; }
+    const base = f.all ? all : s.expenses;
+    const found = filterExpenses(base, { q: f.q, category: f.category }, (id) => getCategory(id).label);
+    const sum = found.reduce((a, e) => a + e.amountCents, 0);
+    results.innerHTML = `
+      <section class="card found" style="margin-top:0">
+        <div><strong>${found.length}</strong> ${plural(found.length, 'strošek', 'stroška', 'stroški', 'stroškov')} · ${f.all ? 'vsi meseci' : esc(formatMonth(state.month).toLowerCase())}</div>
+        <strong class="num">${formatEUR(sum)}</strong>
+      </section>
+      ${found.length ? dayGroups(found) : '<div class="card"><div class="empty">Ni zadetkov. Poskusi z drugo besedo ali kategorijo.</div></div>'}
+      <button class="link-btn" data-action="clear-filter" style="margin-top:8px">Počisti iskanje</button>`;
+  };
+  update();
+  $('#exp-q').addEventListener('input', (e) => { f.q = e.target.value; update(); });
+  $('#exp-cats').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-fcat]');
+    if (!b) return;
+    f.category = b.dataset.fcat;
+    document.querySelectorAll('[data-fcat]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    update();
+  });
+  document.querySelectorAll('[data-fall]').forEach((b) => b.addEventListener('click', () => {
+    f.all = b.dataset.fall === '1';
+    document.querySelectorAll('[data-fall]').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    update();
+  }));
 }
 
 function renderComparison(months, current) {
@@ -344,6 +438,22 @@ function monthBars(list, valueOf, refOf) {
   })), { height: 170 });
 }
 
+function incomeChart(six) {
+  if (!six.some((m) => m.incomeCents)) return '';
+  const groups = six.map((m) => {
+    const inc = m.incomeCents || 0;
+    const save = inc - m.spentCents;
+    return {
+      label: formatMonthShort(m.month).slice(0, 3), values: [inc, m.spentCents], active: m.month === state.month,
+      tip: `${formatMonth(m.month)}: prihodki ${formatEUR(inc)}, stroški ${formatEUR(m.spentCents)} · ${save >= 0 ? `prihranek ${formatEUR(save)}` : `primanjkljaj ${formatEUR(-save)}`}`,
+    };
+  });
+  const saved = six.reduce((a, m) => a + (m.incomeCents || 0) - m.spentCents, 0);
+  return chartCard('Prihodki in stroški', groupedBarChart(groups, [INCOME_COLOR, EXPENSE_COLOR])
+    + `<div class="legend"><span><i class="sw box" style="background:${INCOME_COLOR}"></i>prihodki</span><span><i class="sw box" style="background:${EXPENSE_COLOR}"></i>stroški</span></div>`,
+  `Zadnjih 6 mesecev: ${saved >= 0 ? `privarčevano <strong>${formatEUR(saved)}</strong>` : `<span class="warn-txt">primanjkljaj ${formatEUR(-saved)}</span>`}.`);
+}
+
 async function renderCharts() {
   const [s, months] = await Promise.all([store.getMonthSummary(state.month), store.getMonthlyTotals()]);
   view.classList.remove('has-actions');
@@ -406,6 +516,9 @@ async function renderCharts() {
       ${isCurrent && !proj.finished
     ? kpi('Napoved za mesec', formatEUR(proj.projected), s.budgetCents ? (proj.projected > s.budgetCents ? `<span class="warn-txt">▲ ${formatEUR(proj.projected - s.budgetCents)} čez budget</span>` : `▼ ${formatEUR(s.budgetCents - proj.projected)} pod budgetom`) : '')
     : kpi(s.remainingCents < 0 ? 'Prekoračeno' : 'Ostalo', formatEUR(Math.abs(s.remainingCents)), s.remainingCents < 0 ? '<span class="warn-txt">▲ čez budget</span>' : '')}
+      ${s.incomeCents ? kpi(s.incomeCents >= s.spentCents ? 'Prihranek' : 'Primanjkljaj', formatEUR(Math.abs(s.incomeCents - s.spentCents)),
+    s.incomeCents >= s.spentCents ? `${pctOf(s.incomeCents - s.spentCents, s.incomeCents)} % prihodkov` : '<span class="warn-txt">▲ več stroškov kot prihodkov</span>') : ''}
+      ${s.incomeCents ? kpi('Prihodki', formatEUR(s.incomeCents), `${s.incomes.length} ${plural(s.incomes.length, 'vnos', 'vnosa', 'vnosi', 'vnosov')}`) : ''}
       ${kpi('Največji strošek', biggest ? formatEUR(biggest.amountCents) : '–', biggest ? esc(biggest.description || biggest.merchant || getCategory(biggest.category).label) : '')}
     </div>
 
@@ -423,6 +536,7 @@ async function renderCharts() {
     ${has ? chartCard('Po dnevih v tednu', weekdayBars(s.expenses), 'Skupna poraba po dnevih v tednu v tem mesecu.') : ''}
 
     ${chartCard('Poraba po mesecih', monthBars(trend, (m) => m.spentCents, true), 'Temnejši stolpec je izbrani mesec.')}
+    ${incomeChart(lastMonths(months, state.month, 6))}
     ${multiples ? chartCard('Kategorije skozi 6 mesecev', `<div class="mults">${multiples}</div>`, `${formatMonthShort(six[0].month)} – ${formatMonthShort(six[5].month)}; znesek in razlika glede na prejšnji mesec.`) : ''}
 
     ${has ? `<h2 class="section-title">Največji stroški</h2><div class="list">${topExpenses(s.expenses, 5).map(expenseRow).join('')}</div>` : ''}
@@ -540,6 +654,12 @@ async function renderSettings() {
     </section>
 
     <section class="card">
+      <h2>Kategorije</h2>
+      <p class="small muted" style="margin:0 0 12px">Dodaj svoje kategorije, preimenuj ali skrij obstoječe in spremeni vrstni red.</p>
+      <button class="btn btn-soft btn-block" data-action="manage-cats">${icon('pencil')}Uredi kategorije</button>
+    </section>
+
+    <section class="card">
       <h2>Glasovni vnos</h2>
       <label class="field" style="margin-top:0"><span>Način prepoznave</span>
         <select class="select" id="speech-engine">
@@ -584,7 +704,7 @@ async function renderSettings() {
       <p><strong>Računi (OCR):</strong> besedilo se prebere lokalno v brskalniku (Tesseract.js). Fotografija ne zapusti naprave in se po obdelavi zavrže – shrani se samo potrjen strošek in postavke.</p>
       <p><strong>Govor (lokalni model):</strong> zvok se prepozna na telefonu z modelom Whisper, prilagojenim za slovenščino. Zvok ne zapusti naprave in se po prepoznavi zavrže.</p>
       <p><strong>Govor (prepoznava brskalnika):</strong> če jo izbereš, zvok obdela Apple na svojih strežnikih (brezplačno).</p>
-      <p class="small muted">MyFinance 0.5 · prva faza</p>
+      <p class="small muted">MyFinance 0.6 · prva faza</p>
     </section>`;
 
   $('#budget-form').addEventListener('submit', async (e) => {
@@ -640,7 +760,7 @@ async function renderSettings() {
     if (!file) return;
     try {
       const res = await store.importData(JSON.parse(await file.text()));
-      toast(`Uvoženo: ${res.expenses} stroškov.`);
+      toast(`Uvoženo: ${res.expenses} stroškov, ${res.incomes} prihodkov.`);
       render();
     } catch (err) {
       toast(err.message || 'Uvoz ni uspel.');
@@ -721,6 +841,7 @@ function openQuickAmount(catId) {
         <span class="ic">${icon(cat.icon)}</span><strong>${esc(cat.label)}</strong>
         <button type="button" class="link-btn" data-q="change">Spremeni</button>
       </div>
+      <div class="field" id="q-fast" hidden><span>Hitri zneski – tapni in je shranjeno</span><div class="chips" id="q-fast-chips"></div></div>
       <label class="field"><span>Znesek</span>
         <div class="amount-wrap"><input class="input input-amount huge num" name="amount" inputmode="decimal" placeholder="0,00" autocomplete="off" enterkeyhint="done"></div>
       </label>
@@ -742,9 +863,42 @@ function openQuickAmount(catId) {
     form.amount.focus();
     const syncChips = () => root.querySelectorAll('[data-date]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.date === form.date.value)));
     form.date.addEventListener('change', syncChips);
+    let fast = [];
+    store.listExpenses().then((all) => {
+      fast = frequentAmounts(all, cat.id, 4);
+      if (!fast.length || !root.isConnected) return;
+      $('#q-fast-chips', root).innerHTML = fast.map((f, i) => `
+        <button type="button" class="chip fast" data-fast="${i}"><strong class="num">${formatEUR(f.amountCents)}</strong>${f.description ? `<span>${esc(f.description)}</span>` : ''}</button>`).join('');
+      $('#q-fast', root).hidden = false;
+    }).catch(() => {});
+
+    let saving = false;
+    const save = async (amountCents, description) => {
+      if (saving) return;
+      saving = true;
+      const date = form.date.value || today;
+      try {
+        await store.addExpense({ amountCents, description, merchant: '', date, category: cat.id, items: [], source: 'manual' });
+      } catch (err) {
+        saving = false;
+        $('#quick-err', root).innerHTML = `<div class="notice err">${esc(err.message)}</div>`;
+        return;
+      }
+      closeSheet();
+      state.month = monthKey(date);
+      toast(`Shranjeno: ${description || cat.label} ${formatEUR(amountCents)}`);
+      render();
+    };
+
     root.addEventListener('click', (e) => {
       const chip = e.target.closest('[data-date]');
       if (chip) { form.date.value = chip.dataset.date; syncChips(); return; }
+      const f = e.target.closest('[data-fast]');
+      if (f) {
+        const item = fast[Number(f.dataset.fast)];
+        if (item) save(item.amountCents, form.description.value.trim() || item.description);
+        return;
+      }
       if (e.target.closest('[data-q="change"]')) openQuickAdd();
     });
     form.addEventListener('submit', async (e) => {
@@ -755,19 +909,167 @@ function openQuickAmount(catId) {
         form.amount.focus();
         return;
       }
-      const date = form.date.value || today;
+      save(amountCents, form.description.value.trim());
+    });
+  });
+}
+
+// ====================== Prihodki ======================
+
+const INCOME_TYPES = ['Plača', 'Honorar', 'Povračilo', 'Darilo', 'Drugo'];
+
+/** Vnos ali urejanje prihodka. Klicati sinhrono iz klika (fokus na znesek). */
+function openIncome(existing = null) {
+  const today = toISODate(new Date());
+  const isEdit = Boolean(existing);
+  const startDate = existing?.date || defaultDateForMonth();
+  openSheet(`${sheetHead(isEdit ? 'Uredi prihodek' : 'Nov prihodek')}
+    <form id="income-form" novalidate>
+      <label class="field" style="margin-top:0"><span>Znesek</span>
+        <div class="amount-wrap"><input class="input input-amount huge num" name="amount" inputmode="decimal" placeholder="0,00" autocomplete="off" value="${esc(existing ? centsToInput(existing.amountCents) : '')}"></div>
+      </label>
+      <div class="field"><span>Vrsta</span>
+        <div class="chips sm" id="inc-types">${INCOME_TYPES.map((t) => `<button type="button" class="chip" data-itype="${esc(t)}" aria-pressed="${(existing?.description || 'Plača') === t}">${esc(t)}</button>`).join('')}</div>
+      </div>
+      <label class="field"><span>Opis</span>
+        <input class="input" name="description" value="${esc(existing?.description || 'Plača')}" autocomplete="off">
+      </label>
+      <label class="field"><span>Datum</span>
+        <input class="input" type="date" name="date" value="${esc(startDate)}" max="${today}">
+      </label>
+      <div id="inc-err"></div>
+      <div class="sheet-foot">
+        <button class="btn btn-primary btn-block" type="submit">${isEdit ? 'Shrani spremembe' : 'Shrani prihodek'}</button>
+        ${isEdit ? `<button class="btn btn-danger btn-block" type="button" data-inc="delete">${icon('trash')}Izbriši prihodek</button>` : ''}
+      </div>
+    </form>`, (root) => {
+    const form = $('#income-form', root);
+    if (!isEdit) form.amount.focus();
+    const sync = () => root.querySelectorAll('[data-itype]').forEach((c) => c.setAttribute('aria-pressed', String(c.dataset.itype === form.description.value.trim())));
+    form.description.addEventListener('input', sync);
+    root.addEventListener('click', async (e) => {
+      const t = e.target.closest('[data-itype]');
+      if (t) { form.description.value = t.dataset.itype; sync(); return; }
+      if (e.target.closest('[data-inc="delete"]')) {
+        if (!confirm('Res želiš izbrisati ta prihodek?')) return;
+        await store.deleteIncome(existing.id);
+        closeSheet();
+        toast('Prihodek izbrisan.');
+        render();
+      }
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const amountCents = parseAmountToCents(form.amount.value);
+      if (!amountCents || amountCents <= 0) {
+        $('#inc-err', root).innerHTML = '<div class="notice err">Vpiši znesek, večji od 0.</div>';
+        form.amount.focus();
+        return;
+      }
+      const data = { amountCents, description: form.description.value.trim(), date: form.date.value || today };
       try {
-        await store.addExpense({
-          amountCents, description: form.description.value.trim(), merchant: '', date, category: cat.id, items: [], source: 'manual',
-        });
+        if (isEdit) await store.updateIncome(existing.id, data);
+        else await store.addIncome(data);
       } catch (err) {
-        $('#quick-err', root).innerHTML = `<div class="notice err">${esc(err.message)}</div>`;
+        $('#inc-err', root).innerHTML = `<div class="notice err">${esc(err.message)}</div>`;
         return;
       }
       closeSheet();
-      state.month = monthKey(date);
-      toast(`Shranjeno: ${cat.label} ${formatEUR(amountCents)}`);
+      state.month = monthKey(data.date);
+      toast(isEdit ? 'Spremembe shranjene.' : `Prihodek shranjen: ${formatEUR(amountCents)}`);
       render();
+    });
+  });
+}
+
+async function editIncome(id) {
+  const i = await store.getIncome(id);
+  if (!i) { toast('Prihodek ne obstaja več.'); render(); return; }
+  openIncome(i);
+}
+
+// ====================== Urejanje kategorij ======================
+
+function openCategoryManager() {
+  openSheet(`${sheetHead('Kategorije')}
+    <p class="small muted" style="margin:0 0 10px">Puščici spremenita vrstni red (tudi na prvi strani). Skrite kategorije se ne prikazujejo pri vnosu, stari stroški pa ohranijo ime.</p>
+    <div id="cm-list"></div>
+    <button class="btn btn-primary btn-block" data-cm="new" style="margin-top:14px">${icon('plus')}Nova kategorija</button>`, (root) => {
+    let list = allCategories();
+    const draw = () => {
+      $('#cm-list', root).innerHTML = `<div class="list">${list.map((c, i) => `
+        <div class="cm-row ${c.hidden ? 'off' : ''}">
+          <span class="ic">${icon(c.icon)}</span>
+          <button class="nm" data-cm="edit" data-i="${i}">${esc(c.label)}${c.hidden ? '<span class="small muted"> · skrita</span>' : ''}</button>
+          <button class="icon-btn" data-cm="up" data-i="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Višje">${icon('up')}</button>
+          <button class="icon-btn" data-cm="down" data-i="${i}" ${i === list.length - 1 ? 'disabled' : ''} aria-label="Nižje">${icon('down')}</button>
+          <button class="icon-btn" data-cm="toggle" data-i="${i}" ${c.id === DEFAULT_CATEGORY ? 'disabled' : ''} aria-label="${c.hidden ? 'Prikaži' : 'Skrij'}">${icon(c.hidden ? 'eye-off' : 'eye')}</button>
+        </div>`).join('')}</div>`;
+    };
+    const persist = async () => { await store.saveCategories(list); list = allCategories(); draw(); };
+    draw();
+    root.addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-cm]');
+      if (!b) return;
+      const i = Number(b.dataset.i);
+      const act = b.dataset.cm;
+      if (act === 'up' && i > 0) { [list[i - 1], list[i]] = [list[i], list[i - 1]]; await persist(); }
+      else if (act === 'down' && i < list.length - 1) { [list[i + 1], list[i]] = [list[i], list[i + 1]]; await persist(); }
+      else if (act === 'toggle') { list[i].hidden = !list[i].hidden; await persist(); }
+      else if (act === 'edit') openCategoryEdit(list[i].id);
+      else if (act === 'new') openCategoryEdit(null);
+    });
+    return () => render();
+  });
+}
+
+function openCategoryEdit(id) {
+  const list = allCategories();
+  const existing = id ? list.find((c) => c.id === id) : null;
+  let chosen = existing?.icon || 'gift';
+  openSheet(`${sheetHead(existing ? 'Uredi kategorijo' : 'Nova kategorija')}
+    <form id="cat-form" novalidate>
+      <label class="field" style="margin-top:0"><span>Ime</span>
+        <input class="input" name="label" value="${esc(existing?.label || '')}" placeholder="npr. Ljubljenčki, Otroci, Darila" maxlength="30" autocomplete="off">
+      </label>
+      <div class="field"><span>Ikona</span>
+        <div class="tiles icon-pick">${ICON_CHOICES.map((ic) => `<button type="button" class="tile" data-icon="${ic}" aria-pressed="${ic === chosen}"><span class="ic">${icon(ic)}</span></button>`).join('')}</div>
+      </div>
+      <div id="cat-err"></div>
+      <div class="sheet-foot">
+        <button class="btn btn-primary btn-block" type="submit">Shrani</button>
+        ${existing && existing.id !== DEFAULT_CATEGORY ? `<button class="btn btn-soft btn-block" type="button" data-ce="hide">${icon(existing.hidden ? 'eye' : 'eye-off')}${existing.hidden ? 'Prikaži kategorijo' : 'Skrij kategorijo'}</button>` : ''}
+        <button class="btn btn-soft btn-block" type="button" data-ce="back">Nazaj na seznam</button>
+      </div>
+    </form>`, (root) => {
+    const form = $('#cat-form', root);
+    if (!existing) form.label.focus();
+    root.addEventListener('click', async (e) => {
+      const t = e.target.closest('[data-icon]');
+      if (t) {
+        chosen = t.dataset.icon;
+        root.querySelectorAll('[data-icon]').forEach((x) => x.setAttribute('aria-pressed', String(x === t)));
+        return;
+      }
+      const a = e.target.closest('[data-ce]')?.dataset.ce;
+      if (a === 'back') openCategoryManager();
+      if (a === 'hide') {
+        existing.hidden = !existing.hidden;
+        await store.saveCategories(list);
+        openCategoryManager();
+      }
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const label = form.label.value.trim();
+      if (!label) { $('#cat-err', root).innerHTML = '<div class="notice err">Vpiši ime kategorije.</div>'; return; }
+      const dup = list.find((c) => c.label.toLocaleLowerCase('sl') === label.toLocaleLowerCase('sl') && c.id !== existing?.id);
+      if (dup) { $('#cat-err', root).innerHTML = `<div class="notice err">Kategorija »${esc(dup.label)}« že obstaja.</div>`; return; }
+      if (existing) Object.assign(existing, { label, icon: chosen });
+      else list.push({ id: newCategoryId(label), label, icon: chosen, hidden: false, custom: true });
+      await store.saveCategories(list);
+      toast(existing ? 'Kategorija shranjena.' : `Dodana kategorija ${label}.`);
+      openCategoryManager();
     });
   });
 }
@@ -1246,6 +1548,10 @@ document.addEventListener('click', async (e) => {
     case 'next-month': if (state.month < CURRENT_MONTH()) { state.month = addMonths(state.month, 1); render(); } break;
     case 'voice': openVoice(); break;
     case 'quick-add': openQuickAdd(); break;
+    case 'add-income': openIncome(); break;
+    case 'edit-income': editIncome(el.dataset.id); break;
+    case 'manage-cats': openCategoryManager(); break;
+    case 'clear-filter': state.filter = { q: '', category: '', all: false }; render(); break;
     case 'toggle-cat-all': state.catAll = !state.catAll; render(); break;
     case 'quick-cat': openQuickAmount(el.dataset.cat); break;
     case 'delete-month':
@@ -1317,7 +1623,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-render().then(() => {
+store.loadCategories().catch((err) => console.warn('Kategorije:', err)).then(render).then(() => {
   // Po "Osveži in poskusi znova" takoj odpri okno za govor
   if (sessionStorage.getItem('myfinance-open-voice')) {
     sessionStorage.removeItem('myfinance-open-voice');

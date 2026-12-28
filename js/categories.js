@@ -2,7 +2,9 @@
 // Ključne besede so "korenske" (brez šumnikov), ujemajo se z začetkom besede.
 import { normalize } from './format.js';
 
-export const CATEGORIES = [
+// Vgrajene kategorije. Uporabnik jih lahko preimenuje, skrije, razvrsti in doda svoje
+// (applyCategoryConfig). CATEGORIES vsebuje samo vidne, v izbranem vrstnem redu.
+export const BUILTIN_CATEGORIES = [
   {
     id: 'hrana', label: 'Hrana', icon: 'cart',
     keywords: [
@@ -69,21 +71,76 @@ export const CATEGORIES = [
 
 export const DEFAULT_CATEGORY = 'drugo';
 
+/** Ikone, med katerimi lahko uporabnik izbira za svojo kategorijo. */
+export const ICON_CHOICES = [
+  'cart', 'food', 'cup', 'fuel', 'car', 'home', 'heart', 'ticket', 'repeat', 'dots',
+  'gift', 'paw', 'child', 'plane', 'shirt', 'book', 'phone', 'dumbbell', 'sparkle', 'tool',
+];
+
+/** Vidne kategorije v vrstnem redu uporabnika (polje se posodablja na mestu). */
+export const CATEGORIES = BUILTIN_CATEGORIES.map((c) => ({ ...c }));
+/** Vse znane kategorije, tudi skrite – da stari stroški obdržijo ime. */
 const byId = new Map(CATEGORIES.map((c) => [c.id, c]));
 
 export function getCategory(id) {
   return byId.get(id) || byId.get(DEFAULT_CATEGORY);
 }
 
+export function isKnownCategory(id) {
+  return byId.has(id);
+}
+
+/** Vse kategorije (tudi skrite) za urejanje: [{ id, label, icon, hidden, custom }]. */
+export function allCategories() {
+  return [...byId.values()].map((c) => ({ id: c.id, label: c.label, icon: c.icon, hidden: Boolean(c.hidden), custom: Boolean(c.custom) }));
+}
+
+/**
+ * Uporabi nastavitve kategorij. config: [{ id, label, icon, hidden, custom }] v želenem vrstnem redu.
+ * Vgrajene, ki jih v config ni (npr. nove v posodobitvi), se dodajo na konec. "Drugo" ne more biti skrita.
+ */
+export function applyCategoryConfig(config) {
+  const builtins = new Map(BUILTIN_CATEGORIES.map((c) => [c.id, c]));
+  const list = [];
+  const seen = new Set();
+  for (const item of Array.isArray(config) ? config : []) {
+    if (!item || typeof item.id !== 'string' || seen.has(item.id)) continue;
+    const base = builtins.get(item.id);
+    if (!base && !item.custom) continue;
+    const label = String(item.label || base?.label || '').trim().slice(0, 30) || base?.label || 'Kategorija';
+    const icon = ICON_CHOICES.includes(item.icon) ? item.icon : (base?.icon || 'dots');
+    const keywords = base ? base.keywords : [normalize(label).replace(/[^a-z0-9 ]/g, '').slice(0, Math.max(3, normalize(label).length - 1))].filter((k) => k.length >= 3);
+    list.push({ id: item.id, label, icon, keywords, hidden: item.id !== DEFAULT_CATEGORY && Boolean(item.hidden), custom: !base });
+    seen.add(item.id);
+  }
+  for (const c of BUILTIN_CATEGORIES) if (!seen.has(c.id)) list.push({ ...c, hidden: false, custom: false });
+  byId.clear();
+  for (const c of list) byId.set(c.id, c);
+  CATEGORIES.splice(0, CATEGORIES.length, ...list.filter((c) => !c.hidden));
+  rebuildMatchers();
+}
+
+/** Nov id za lastno kategorijo iz imena (unikaten). */
+export function newCategoryId(label) {
+  const base = `c_${normalize(label).replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 20) || 'kat'}`;
+  let id = base;
+  for (let i = 2; byId.has(id); i++) id = `${base}_${i}`;
+  return id;
+}
+
 function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const matchers = CATEGORIES.map((c) => ({
-  id: c.id,
-  // Dovoli zlepljen predlog: "zakavo", "zabencin", "vlekarni" (prepoznava govora jih včasih zlepi)
-  patterns: c.keywords.map((k) => new RegExp(`(^|[^a-z0-9])(?:za|z|v|u)?${escapeRegExp(k)}`)),
-}));
+let matchers = [];
+function rebuildMatchers() {
+  matchers = CATEGORIES.map((c) => ({
+    id: c.id,
+    // Dovoli zlepljen predlog: "zakavo", "zabencin", "vlekarni" (prepoznava govora jih včasih zlepi)
+    patterns: (c.keywords || []).map((k) => new RegExp(`(^|[^a-z0-9])(?:za|z|v|u)?${escapeRegExp(k)}`)),
+  }));
+}
+rebuildMatchers();
 
 /**
  * Ugane kategorijo iz besedila. Vrne { id, confident } – confident=false pomeni,

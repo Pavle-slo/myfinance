@@ -345,3 +345,51 @@ details.raw pre { white-space: pre-wrap; font-size: 12px; background: var(--card
 .pie-row .pp { font-size: 14px; font-weight: 700; color: var(--ink-2); }
 .pie-row:active { background: var(--green-50); }
 @media (max-width: 350px) { .pie { flex-direction: column; } .pie-legend { width: 100%; } }
+
+/* ---------- Prihodki ---------- */
+.income-cta {
+  display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 16px; padding: 14px 16px; text-align: left;
+  background: var(--card); border: 1.5px dashed var(--green-300); border-radius: var(--radius); color: var(--ink); font: inherit;
+}
+.income-cta > svg { width: 26px; height: 26px; color: var(--green-700); flex: none; }
+.income-cta > svg:last-child { width: 18px; height: 18px; color: var(--ink-3); margin-left: auto; }
+.income-cta > span { display: grid; gap: 2px; }
+.money3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.money3 > div { display: grid; gap: 2px; min-width: 0; }
+.money3 strong { font-size: 16px; white-space: nowrap; }
+.pos { color: var(--green-700); }
+.neg { color: var(--red); }
+.row .ic.inc { background: #E4EEFB; color: #1B64BE; }
+.legend .sw.box { width: 11px; height: 11px; border: 0; border-radius: 3px; }
+
+/* ---------- Iskanje in filtri ---------- */
+.search-bar { position: relative; margin: 0 0 10px; }
+.search-bar > svg { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; color: var(--ink-3); pointer-events: none; }
+.search-bar .input { padding-left: 42px; border-radius: 99px; }
+.chips.scroll { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px 10px; padding: 0 16px 2px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.chips.scroll::-webkit-scrollbar { display: none; }
+.chips.scroll .chip { flex: none; padding: 7px 12px; font-size: 14px; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; background: var(--green-50); border-radius: 12px; padding: 3px; margin-bottom: 14px; }
+.seg button { border: 0; background: none; padding: 8px; border-radius: 10px; font: inherit; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+.seg button[aria-pressed="true"] { background: var(--card); color: var(--green-900); box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.found { display: flex; justify-content: space-between; align-items: center; }
+.day-head { display: flex; justify-content: space-between; }
+
+/* ---------- Hitri zneski ---------- */
+.chip.fast { display: inline-grid; gap: 0; padding: 7px 14px; border-radius: 14px; text-align: left; border-color: var(--green-300); }
+.chip.fast strong { font-size: 16px; color: var(--green-900); }
+.chip.fast span { font-size: 12px; font-weight: 500; color: var(--ink-3); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip.fast:active { background: var(--green-100); }
+
+/* ---------- Urejanje kategorij ---------- */
+.cm-row { display: grid; grid-template-columns: 40px 1fr 36px 36px 36px; gap: 6px; align-items: center; padding: 8px 0; }
+.cm-row + .cm-row { border-top: 1px solid var(--line); }
+.cm-row .ic { width: 40px; height: 40px; border-radius: 13px; background: var(--green-100); color: var(--green-700); display: grid; place-items: center; }
+.cm-row .ic svg { width: 22px; height: 22px; }
+.cm-row .nm { background: none; border: 0; text-align: left; font: inherit; font-size: 16px; font-weight: 600; color: var(--ink); padding: 8px 0; }
+.cm-row .icon-btn { width: 36px; height: 36px; }
+.cm-row .icon-btn svg { width: 20px; height: 20px; }
+.cm-row .icon-btn:disabled { opacity: .25; }
+.cm-row.off .ic, .cm-row.off .nm { opacity: .45; }
+.icon-pick { gap: 10px 6px; }
+.icon-pick .tile[aria-pressed="true"] .ic { background: var(--green-800); color: #fff; }

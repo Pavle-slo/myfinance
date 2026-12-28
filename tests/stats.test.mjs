@@ -86,3 +86,31 @@ test('tortni graf: največjih 5 + Ostalo', async () => {
   assert.doesNotMatch(svg, /NaN|undefined/);
   assert.match(donutChart([{ share: 1, color: '#000', tip: 'x' }]), /<circle/);
 });
+
+test('hitri zneski in iskanje', async () => {
+  const { frequentAmounts, filterExpenses } = await import('../js/stats.js');
+  const { groupedBarChart } = await import('../js/charts.js');
+  const list = [
+    { date: '2026-12-01', amountCents: 200, category: 'kava', description: 'Kava' },
+    { date: '2026-12-03', amountCents: 250, category: 'kava', description: 'Kapučino' },
+    { date: '2026-12-05', amountCents: 200, category: 'kava', description: 'Espresso' },
+    { date: '2026-12-06', amountCents: 1250, category: 'hrana', description: '', merchant: 'Lidl', items: [{ name: 'MLEKO 1L', priceCents: 99 }] },
+    { date: '2026-12-07', amountCents: 1299, category: 'restavracije', description: 'Pica' },
+  ];
+  const f = frequentAmounts(list, 'kava');
+  assert.deepEqual(f.map((x) => x.amountCents), [200, 250]);
+  assert.equal(f[0].description, 'Espresso');
+  assert.equal(f[0].count, 2);
+  const labels = { hrana: 'Hrana', kava: 'Kava in pijača', restavracije: 'Restavracije' };
+  const lab = (id) => labels[id];
+  assert.equal(filterExpenses(list, { q: 'lidl' }, lab).length, 1);
+  assert.equal(filterExpenses(list, { q: 'mleko' }, lab).length, 1);
+  assert.equal(filterExpenses(list, { q: 'pijaca' }, lab).length, 3);
+  assert.equal(filterExpenses(list, { q: '12' }, lab).length, 2);
+  assert.equal(filterExpenses(list, { q: '12,50' }, lab).length, 1);
+  assert.equal(filterExpenses(list, { category: 'kava' }, lab).length, 3);
+  assert.equal(filterExpenses(list, { q: 'kava', category: 'hrana' }, lab).length, 0);
+  assert.equal(filterExpenses(list, {}, lab).length, 5);
+  const svg = groupedBarChart([{ label: 'dec', values: [100000, 50000], tip: 'x', active: true }, { label: 'jan', values: [0, 0], tip: 'y' }], ['#00f', '#f00']);
+  assert.doesNotMatch(svg, /NaN|undefined/);
+});

@@ -4,7 +4,7 @@
 //   "Za bencin sem dal 65 evrov."
 //   "Včeraj sem plačal 18 evrov za kosilo."
 //   "Jučer sam platio 12,50 KM za ručak"  (bosanščina – valuta se prikaže kot EUR)
-import { guessCategory, describeExpense, getCategory } from './categories.js';
+import { guessCategory, describeExpense, getCategory, CATEGORIES } from './categories.js';
 import { MERCHANTS } from './merchants.js';
 import { normalize, parseAmountToCents, toISODate } from './format.js';
 import { wordsToDigits } from './numberwords.js';
@@ -173,7 +173,8 @@ export function parseSpokenExpense(input, today = new Date()) {
   const purpose = extractPurpose(text);
   const described = describeExpense(text);
   const guessed = guessCategory(`${text} ${merchant || ''}`);
-  const cat = described ? { id: described.cat, confident: true } : guessed;
+  // Skrita kategorija se ne predlaga
+  const cat = described && CATEGORIES.some((c) => c.id === described.cat) ? { id: described.cat, confident: true } : guessed;
 
   // Kratek opis: "Bencin", "Kava", "Restavracija" – ne cel stavek
   let description = described?.label || merchant || (purpose && purpose.split(' ').length <= 2 ? purpose : '')

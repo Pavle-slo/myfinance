@@ -167,3 +167,32 @@ export function donutChart(parts, center = {}, size = 168) {
   }
   return `<svg class="donut" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="${esc(center.aria || 'Tortni graf po kategorijah')}">${out}</svg>`;
 }
+
+/**
+ * Dva stolpca na skupino (npr. prihodki in stroški po mesecih), ena os.
+ * groups: [{ label, values: [a, b], tip, active }]; colors: [barva a, barva b].
+ */
+export function groupedBarChart(groups, colors, opts = {}) {
+  const H = opts.height || 180;
+  const plotW = W - PAD_L - PAD_R;
+  const plotH = H - PAD_T - PAD_B;
+  const scale = niceScale(Math.max(1, ...groups.flatMap((g) => g.values)));
+  const y = (v) => PAD_T + plotH - (v / scale.max) * plotH;
+  const slot = plotW / Math.max(1, groups.length);
+  const bw = Math.max(3, Math.min(16, (slot * 0.7 - 2) / 2));
+  let out = grid(scale, y, plotW);
+  groups.forEach((g, i) => {
+    const x0 = PAD_L + i * slot + (slot - (bw * 2 + 2)) / 2;
+    g.values.forEach((v, j) => {
+      const top = y(v);
+      out += `<path d="${barPath(x0 + j * (bw + 2), top, bw, PAD_T + plotH - top)}" fill="${colors[j]}"/>`;
+    });
+    out += `<text x="${PAD_L + i * slot + slot / 2}" y="${H - 7}" text-anchor="middle" font-size="10.5" fill="${g.active ? '#13261B' : C.text}" font-weight="${g.active ? 700 : 400}">${esc(g.label)}</text>`;
+    out += `<rect class="hit" x="${PAD_L + i * slot}" y="${PAD_T}" width="${slot}" height="${plotH + PAD_B}" fill="transparent" data-tip="${esc(g.tip)}"/>`;
+  });
+  return svgWrap(out, H);
+}
+
+/** Prihodki in stroški (kategorični mesti 1 in 2 – preverjeno za barvno slepoto). */
+export const INCOME_COLOR = '#257de0';
+export const EXPENSE_COLOR = '#f47230';

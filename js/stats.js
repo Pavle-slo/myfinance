@@ -1,5 +1,5 @@
 // Izračuni za grafe. Brez DOM-a (testirljivo v Node). Vsi zneski so v centih.
-import { addMonths, fromISODate, monthKey } from './format.js';
+import { addMonths, fromISODate, monthKey, normalize, parseAmountToCents } from './format.js';
 
 /** "2026-02" -> 28 */
 export function daysInMonth(month) {
@@ -121,4 +121,44 @@ export function pieParts(byCategory, maxParts = 6) {
     parts.push({ id: 'ostalo', cents: rest.reduce((s, [, v]) => s + v, 0), ids: rest.map(([id]) => id) });
   }
   return parts.map((p) => ({ ...p, share: p.cents / total }));
+}
+
+/**
+ * Hitri zneski za kategorijo: najpogostejši zneski (ob enakem številu novejši prvi),
+ * z opisom zadnjega takega stroška. Vrne [{ amountCents, description, count }].
+ */
+export function frequentAmounts(expenses, categoryId, n = 4) {
+  const map = new Map();
+  for (const e of expenses) {
+    if (e.category !== categoryId) continue;
+    const g = map.get(e.amountCents) || { amountCents: e.amountCents, description: '', count: 0, last: '' };
+    g.count += 1;
+    if (e.date >= g.last) { g.last = e.date; g.description = e.description || e.merchant || ''; }
+    map.set(e.amountCents, g);
+  }
+  return [...map.values()]
+    .sort((a, b) => b.count - a.count || b.last.localeCompare(a.last))
+    .slice(0, n)
+    .map(({ amountCents, description, count }) => ({ amountCents, description, count }));
+}
+
+/**
+ * Iskanje in filtri. q: besede (vse se morajo ujemati z opisom, trgovino, kategorijo ali postavko)
+ * ali znesek ("12,50" = točno, "12" = 12,00–12,99). category: id ali ''. labelOf(id) -> ime kategorije.
+ */
+export function filterExpenses(expenses, { q = '', category = '' } = {}, labelOf = (id) => id) {
+  const query = normalize(String(q).trim());
+  const isAmount = /^\d+([.,]\d{1,2})?$/.test(query);
+  const cents = isAmount ? parseAmountToCents(query) : null;
+  const exactCents = isAmount && /[.,]/.test(query);
+  const words = isAmount ? [] : query.split(/\s+/).filter(Boolean);
+  return expenses.filter((e) => {
+    if (category && e.category !== category) return false;
+    if (isAmount) {
+      return exactCents ? e.amountCents === cents : Math.floor(e.amountCents / 100) === cents / 100;
+    }
+    if (!words.length) return true;
+    const hay = normalize([e.description, e.merchant, labelOf(e.category), ...(e.items || []).map((i) => i.name)].join(' '));
+    return words.every((w) => hay.includes(w));
+  });
 }
