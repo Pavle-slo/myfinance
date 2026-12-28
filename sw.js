@@ -1,16 +1,11 @@
 // Service worker: aplikacija deluje brez povezave.
 // - Lupina aplikacije se predpomni ob namestitvi.
-// - OCR in govorne knjižnice (vendor/) ter govorni model (models/, ~105 MB) se predpomnijo ob prvi uporabi.
+// - OCR knjižnica (vendor/tesseract) se predpomni ob prvi uporabi.
+// - Ob aktivaciji se izbrišejo ostanki odstranjenega glasovnega vnosa (govorni modeli, transformers).
 // Ob spremembi datotek povečaj VERSION.
-const VERSION = 'v13';
+const VERSION = 'v14';
 const SHELL_CACHE = `myfinance-shell-${VERSION}`;
-const VENDOR_CACHE = 'myfinance-vendor-v2'; // tesseract 7 + transformers 4
-// Govorni modeli: vsak v svojem predpomnilniku "myfinance-models-<mapa>-v1"
-// (mora se ujemati z modelCacheName v js/local-speech.js).
-const modelCacheFor = (pathname) => {
-  const m = pathname.match(/\/models\/([^/]+)\//);
-  return m ? `myfinance-models-${m[1]}-v1` : null;
-};
+const VENDOR_CACHE = 'myfinance-vendor-v2'; // tesseract 7
 
 const SHELL = [
   './',
@@ -27,12 +22,8 @@ const SHELL = [
   './js/store.js',
   './js/stats.js',
   './js/charts.js',
-  './js/speech.js',
   './js/ocr.js',
   './js/numberwords.js',
-  './js/recorder.js',
-  './js/local-speech.js',
-  './js/whisper-worker.js',
   './icons/icon.svg',
   './icons/apple-touch-icon.png',
   './icons/icon-192.png',
@@ -61,7 +52,10 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((k) => k !== SHELL_CACHE && k !== VENDOR_CACHE && !k.startsWith('myfinance-models-')).map((k) => caches.delete(k)));
+    // Stare različice lupine in govorni modeli (~300 MB) – sprosti prostor na telefonu
+    await Promise.all(keys.filter((k) => k !== SHELL_CACHE && k !== VENDOR_CACHE).map((k) => caches.delete(k)));
+    const vendor = await caches.open(VENDOR_CACHE);
+    for (const req of await vendor.keys()) if (req.url.includes('/vendor/transformers/')) await vendor.delete(req);
     await self.clients.claim();
   })());
 });
@@ -73,10 +67,9 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   // OCR/govorne knjižnice in govorni model: cache-first, ob prvi uporabi shrani
-  const modelCache = modelCacheFor(url.pathname);
-  if (url.pathname.includes('/vendor/') || modelCache) {
+  if (url.pathname.includes('/vendor/')) {
     event.respondWith((async () => {
-      const cache = await caches.open(modelCache || VENDOR_CACHE);
+      const cache = await caches.open(VENDOR_CACHE);
       const hit = await cache.match(req.url);
       if (hit) return isolate(hit);
       const res = await fetch(req);

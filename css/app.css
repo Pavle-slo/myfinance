@@ -399,3 +399,18 @@ details.raw pre { white-space: pre-wrap; font-size: 12px; background: var(--card
 .inc-del { flex: none; color: var(--red); }
 .inc-del svg { width: 20px; height: 20px; }
 .inc-list { margin-top: 10px; border-top: 1px solid var(--line); }
+
+/* Opis stroška z besedami */
+.describe-btn {
+  display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 14px; padding: 12px 14px; text-align: left;
+  background: var(--green-50); border: 1.5px solid var(--green-200); border-radius: 16px; font: inherit; color: var(--green-900);
+}
+.describe-btn > svg { width: 22px; height: 22px; flex: none; color: var(--green-700); }
+.describe-btn > span { display: grid; gap: 2px; font-weight: 700; font-size: 15px; }
+.describe-btn > span .small { font-weight: 500; }
+.describe-btn:active { background: var(--green-100); }
+.desc-preview { display: grid; grid-template-columns: 40px 1fr auto; gap: 12px; align-items: center; margin-top: 12px; padding: 12px 14px; background: var(--card); border-radius: 16px; box-shadow: var(--shadow); }
+.desc-preview .ic { width: 40px; height: 40px; border-radius: 13px; background: var(--green-100); color: var(--green-700); display: grid; place-items: center; }
+.desc-preview .ic svg { width: 22px; height: 22px; }
+.desc-preview .txt { display: grid; gap: 2px; min-width: 0; }
+.desc-preview > strong { font-size: 17px; }

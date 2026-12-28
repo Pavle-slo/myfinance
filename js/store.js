@@ -34,12 +34,6 @@ export async function getDeviceId() {
   return id;
 }
 
-export const getSettings = async () => ({
-  speechLang: await getMeta('speechLang', 'sl-SI'),
-  speechEngine: await getMeta('speechEngine', 'local'), // 'local' | 'browser'
-  speechModel: await getMeta('speechModel', 'small'), // 'small' | 'base' (js/local-speech.js)
-});
-
 // ---------- Kategorije (uporabniške nastavitve) ----------
 
 /** Naloži nastavitve kategorij in jih uporabi. Pokliči ob zagonu, pred branjem/pisanjem stroškov. */
@@ -275,7 +269,6 @@ export async function exportData() {
     budgets: await idb.getAll('budgets'),
     incomes: await idb.getAll('incomes'),
     categories: await idb.get('meta', 'categories') || null,
-    settings: { speechLang: await getMeta('speechLang', 'sl-SI') },
   };
 }
 
