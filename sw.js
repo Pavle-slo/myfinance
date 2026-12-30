@@ -3,7 +3,7 @@
 // - OCR knjižnica (vendor/tesseract) se predpomni ob prvi uporabi.
 // - Ob aktivaciji se izbrišejo ostanki odstranjenega glasovnega vnosa (govorni modeli, transformers).
 // Ob spremembi datotek povečaj VERSION.
-const VERSION = 'v14';
+const VERSION = 'v15';
 const SHELL_CACHE = `myfinance-shell-${VERSION}`;
 const VENDOR_CACHE = 'myfinance-vendor-v2'; // tesseract 7
 
@@ -22,6 +22,7 @@ const SHELL = [
   './js/store.js',
   './js/stats.js',
   './js/charts.js',
+  './js/period.js',
   './js/ocr.js',
   './js/numberwords.js',
   './icons/icon.svg',

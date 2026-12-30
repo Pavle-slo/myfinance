@@ -3,6 +3,7 @@
 // (npr. js/sync.js, ki bere zapise z updatedAt > zadnja sinhronizacija).
 import { idb } from './db.js';
 import { monthKey } from './format.js';
+import { periodRange, periodOf, inRange, setStartDay, getStartDay } from './period.js';
 import {
   DEFAULT_CATEGORY, getCategory, applyCategoryConfig, allCategories,
 } from './categories.js';
@@ -32,6 +33,29 @@ export async function getDeviceId() {
     await setMeta('deviceId', id);
   }
   return id;
+}
+
+// ---------- Obdobje budgeta ----------
+// Dan v mesecu, ko se začne obdobje (npr. 15. = dan plače). 1 = koledarski mesec.
+// "Mesec" v tej plasti pomeni ključ obdobja (js/period.js).
+
+export async function loadPeriod() {
+  setStartDay(await getMeta('periodStartDay', 1));
+}
+
+export const getPeriodStartDay = () => getStartDay();
+
+export async function setPeriodStartDay(day) {
+  setStartDay(day);
+  await setMeta('periodStartDay', getStartDay());
+}
+
+/** Vrstice shrambe za obdobje (ali vse, če key ni podan), brez izbrisanih. */
+async function rowsFor(store, key) {
+  const rows = (await idb.getAll(store)).filter((r) => !r.deleted);
+  if (!key) return rows;
+  const r = periodRange(key);
+  return rows.filter((x) => inRange(x.date, r));
 }
 
 // ---------- Kategorije (uporabniške nastavitve) ----------
@@ -150,9 +174,9 @@ export async function deleteExpense(id) {
   await idb.put('expenses', { ...existing, deleted: true, updatedAt: nowISO(), deviceId: await getDeviceId() });
 }
 
-/** Izbriše (tombstone) vse stroške meseca ali – pri month=null – vse stroške. Vrne število izbrisanih. */
+/** Izbriše (tombstone) vse stroške obdobja ali – pri month=null – vse stroške. Vrne število izbrisanih. */
 export async function deleteExpenses(month = null) {
-  const rows = (month ? await idb.getAllByIndex('expenses', 'month', month) : await idb.getAll('expenses')).filter((e) => !e.deleted);
+  const rows = await rowsFor('expenses', month);
   const ts = nowISO();
   const deviceId = await getDeviceId();
   if (rows.length) await idb.putMany('expenses', rows.map((e) => ({ ...e, deleted: true, updatedAt: ts, deviceId })));
@@ -167,8 +191,7 @@ export async function getExpense(id) {
 const byDateDesc = (a, b) => (b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 
 export async function listExpenses(month) {
-  const rows = month ? await idb.getAllByIndex('expenses', 'month', month) : await idb.getAll('expenses');
-  return rows.filter((e) => !e.deleted).sort(byDateDesc);
+  return (await rowsFor('expenses', month)).sort(byDateDesc);
 }
 
 // ---------- Prihodki ----------
@@ -213,8 +236,7 @@ export async function getIncome(id) {
 }
 
 export async function listIncomes(month) {
-  const rows = month ? await idb.getAllByIndex('incomes', 'month', month) : await idb.getAll('incomes');
-  return rows.filter((e) => !e.deleted).sort(byDateDesc);
+  return (await rowsFor('incomes', month)).sort(byDateDesc);
 }
 
 /** Povzetek meseca za glavni zaslon. */
@@ -242,16 +264,18 @@ export async function getMonthlyTotals() {
   const all = await listExpenses();
   const map = new Map();
   for (const e of all) {
-    const m = map.get(e.month) || { month: e.month, spentCents: 0, count: 0, byCategory: {} };
+    const key = periodOf(e.date);
+    const m = map.get(key) || { month: key, spentCents: 0, count: 0, byCategory: {} };
     m.spentCents += e.amountCents;
     m.count += 1;
     m.byCategory[e.category] = (m.byCategory[e.category] || 0) + e.amountCents;
-    map.set(e.month, m);
+    map.set(key, m);
   }
   for (const i of await listIncomes()) {
-    const m = map.get(i.month) || { month: i.month, spentCents: 0, count: 0, byCategory: {} };
+    const key = periodOf(i.date);
+    const m = map.get(key) || { month: key, spentCents: 0, count: 0, byCategory: {} };
     m.incomeCents = (m.incomeCents || 0) + i.amountCents;
-    map.set(i.month, m);
+    map.set(key, m);
   }
   const months = [...map.values()].sort((a, b) => b.month.localeCompare(a.month));
   for (const m of months) { m.budgetCents = await getBudgetFor(m.month); m.incomeCents ||= 0; }
@@ -269,6 +293,7 @@ export async function exportData() {
     budgets: await idb.getAll('budgets'),
     incomes: await idb.getAll('incomes'),
     categories: await idb.get('meta', 'categories') || null,
+    settings: { periodStartDay: getStartDay() },
   };
 }
 
@@ -283,6 +308,7 @@ export async function importData(data) {
     await idb.putMany(store, toWrite);
     return toWrite.length;
   };
+  if (data.settings?.periodStartDay && !(await idb.get('meta', 'periodStartDay'))) await setPeriodStartDay(data.settings.periodStartDay);
   // Kategorije najprej – da stroški z lastnimi kategorijami ne padejo v "Drugo".
   const cat = data.categories;
   if (cat && Array.isArray(cat.value)) {
@@ -330,4 +356,5 @@ export async function wipeAll() {
   await idb.clear('incomes');
   await idb.clear('meta');
   applyCategoryConfig([]);
+  setStartDay(1);
 }

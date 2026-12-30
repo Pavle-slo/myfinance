@@ -77,7 +77,7 @@ export function barChart(bars, opts = {}) {
  * cum: kumulativa po dnevih do vključno zadnjega pretečenega dne; days: dni v mesecu;
  * budget: mesečni budget (centi); tips: namig za vsak dan.
  */
-export function cumulativeChart(cum, days, budget, tips) {
+export function cumulativeChart(cum, days, budget, tips, labelFor = (d) => `${d}.`) {
   const H = 200;
   const plotW = W - PAD_L - PAD_R;
   const plotH = H - PAD_T - PAD_B;
@@ -103,7 +103,7 @@ export function cumulativeChart(cum, days, budget, tips) {
   }
   for (const d of [1, 5, 10, 15, 20, 25, days]) {
     if (d > days || (d === 25 && days - 25 < 3)) continue;
-    out += `<text x="${x(d)}" y="${H - 7}" text-anchor="middle" font-size="10.5" fill="${C.text}">${d}.</text>`;
+    out += `<text x="${x(d)}" y="${H - 7}" text-anchor="middle" font-size="10.5" fill="${C.text}">${esc(labelFor(d))}</text>`;
   }
   const slot = plotW / Math.max(1, days - 1);
   for (let d = 1; d <= cum.length; d++) {

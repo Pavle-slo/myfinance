@@ -1,5 +1,6 @@
 // Izračuni za grafe. Brez DOM-a (testirljivo v Node). Vsi zneski so v centih.
-import { addMonths, fromISODate, monthKey, normalize, parseAmountToCents } from './format.js';
+import { addMonths, fromISODate, toISODate, normalize, parseAmountToCents } from './format.js';
+import { periodRange, dayIndex } from './period.js';
 
 /** "2026-02" -> 28 */
 export function daysInMonth(month) {
@@ -7,13 +8,16 @@ export function daysInMonth(month) {
   return new Date(y, m, 0).getDate();
 }
 
-/** Vsota po dnevih meseca: tabela dolžine daysInMonth (indeks 0 = 1. dan). */
-export function dailyTotals(expenses, month) {
-  const out = new Array(daysInMonth(month)).fill(0);
+/** Obdobje: { start, end, days }. Za združljivost sprejme tudi koledarski mesec "YYYY-MM". */
+const asRange = (r) => (typeof r === 'string' ? periodRange(r, 1) : r);
+
+/** Vsota po dnevih obdobja: tabela dolžine days (indeks 0 = prvi dan obdobja). */
+export function dailyTotals(expenses, range) {
+  const r = asRange(range);
+  const out = new Array(r.days).fill(0);
   for (const e of expenses) {
-    if (monthKey(e.date) !== month) continue;
-    const d = Number(e.date.slice(8, 10));
-    if (d >= 1 && d <= out.length) out[d - 1] += e.amountCents;
+    const i = dayIndex(r, e.date);
+    if (i >= 0) out[i] += e.amountCents;
   }
   return out;
 }
@@ -23,18 +27,20 @@ export function cumulative(values) {
   return values.map((v) => (s += v));
 }
 
-/** Koliko dni meseca je že minilo (za tekoči mesec do danes, za pretekle ves mesec, za prihodnje 0). */
-export function daysElapsed(month, today = new Date()) {
-  const cur = monthKey(today);
-  if (month < cur) return daysInMonth(month);
-  if (month > cur) return 0;
-  return today.getDate();
+/** Koliko dni obdobja je že minilo (tekoče do danes, preteklo v celoti, prihodnje 0). */
+export function daysElapsed(range, today = new Date()) {
+  const r = asRange(range);
+  const t = toISODate(today);
+  if (t > r.end) return r.days;
+  if (t < r.start) return 0;
+  return dayIndex(r, t) + 1;
 }
 
-/** Povprečje na dan in napoved porabe do konca meseca. */
-export function projection(spentCents, month, today = new Date()) {
-  const total = daysInMonth(month);
-  const elapsed = daysElapsed(month, today);
+/** Povprečje na dan in napoved porabe do konca obdobja. */
+export function projection(spentCents, range, today = new Date()) {
+  const r = asRange(range);
+  const total = r.days;
+  const elapsed = daysElapsed(r, today);
   const perDay = elapsed > 0 ? Math.round(spentCents / elapsed) : 0;
   const projected = elapsed >= total ? spentCents : Math.round(perDay * total);
   return { elapsed, total, perDay, projected, finished: elapsed >= total };
